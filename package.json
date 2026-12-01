@@ -2,10 +2,13 @@
   "name": "integrate-360-app",
   "version": "1.0.0",
   "dependencies": {
-    "@sap-cloud-sdk/connectivity": "^4.10.0",
+    "@sap-cloud-sdk/connectivity": "^4.2.0",
     "@sap-cloud-sdk/http-client": "^4.2.0",
     "@sap/cds": "^9",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "js-yaml": "^4.1.1",
+    "saxes": "^6.0.0",
+    "yaml": "^2.8.1"
   },
   "devDependencies": {
     "@cap-js/sqlite": "^2.4"
@@ -13,7 +16,7 @@
   "scripts": {
     "start": "cds-serve",
     "watch": "cds watch",
-    "test": "node test/integration-suite-client.test.js && node test/value-mapping-compare-service.test.js && node test/value-mapping-ui-transform.test.js"
+    "test": "node test/integration-suite-client.test.js && node test/value-mapping-compare-service.test.js && node test/value-mapping-ui-transform.test.js && node test/deployment-runtime-service.test.js && node test/deployment-runtime-ui.test.js && node test/payload-tools-service.test.js && node --test test/configuration-export-service.test.js test/payload-validation-service.test.js test/configuration-tools-ui.test.js test/tenant-search-service.test.js"
   },
   "private": true,
   "allowScripts": {

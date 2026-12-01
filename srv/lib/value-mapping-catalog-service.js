@@ -187,5 +187,6 @@ function normalizeValueMappingArtifact(artifact) {
 module.exports = {
   getValueMappingPackageCatalog,
   getValueMappingsForPackage,
+  normalizeValueMappingArtifact,
   clearValueMappingCache
 };

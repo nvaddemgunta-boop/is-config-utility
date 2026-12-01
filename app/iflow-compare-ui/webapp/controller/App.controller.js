@@ -9,7 +9,8 @@ sap.ui.define([
   "sap/m/ColumnListItem",
   "sap/m/Text",
   "sap/m/Button",
-  "sap/m/ObjectStatus"
+  "sap/m/ObjectStatus",
+  "btpis/iflowcompare/util/PayloadToolsService"
 ], function (
     Controller,
     JSONModel,
@@ -21,7 +22,8 @@ sap.ui.define([
     ColumnListItem,
     Text,
     Button,
-    ObjectStatus
+    ObjectStatus,
+    PayloadToolsService
   ) {
   "use strict";
 
@@ -49,6 +51,13 @@ sap.ui.define([
       this._deploymentPackageRequests = { source: 0, target: 0 };
       this._deploymentArtifactRequests = { source: 0, target: 0 };
       this._deploymentCompareRequest = 0;
+      this._exportCatalogRequest = 0;
+      this._exportArtifactRequest = 0;
+      this._exportResultRequest = 0;
+      this._payloadValidationRequest = 0;
+      this._lastPayloadTool = "CONVERT";
+      this._tenantPackageRequest = 0;
+      this._tenantSearchRequest = 0;
 
       this.getView().setModel(new JSONModel({
         environments: []
@@ -167,6 +176,70 @@ sap.ui.define([
         packageResults: []
       }), "deploymentRuntime");
 
+      this.getView().setModel(new JSONModel({
+        environment: "",
+        environments: [{ id: "", name: "Select an environment" }],
+        scope: "TENANT",
+        packageId: "",
+        packages: [],
+        packagesLoading: false,
+        searchIn: "BOTH",
+        matchIn: "BOTH",
+        keyword: "",
+        busy: false,
+        searched: false,
+        resultFilter: "",
+        results: [],
+        parameters: [],
+        mappings: [],
+        errors: [],
+        summary: {},
+        statusText: "",
+        statusState: "Information"
+      }), "tenantSearch");
+
+      this.getView().setModel(new JSONModel({
+        environment: "",
+        environments: [{ id: "", name: "Select an environment" }],
+        packages: [],
+        visiblePackages: [],
+        searchText: "",
+        iflows: [],
+        allIflowsSelected: false,
+        someIflowsSelected: false,
+        packageId: "",
+        format: "YAML",
+        catalogLoading: false,
+        artifactsLoading: false,
+        exporting: false,
+        output: "",
+        statusText: "",
+        statusState: "Information"
+      }), "configExport");
+
+      this.getView().setModel(new JSONModel({
+        tool: "CONVERT",
+        validating: false,
+        yamlFormatted: false,
+        conversionType: "CSV_TO_XML",
+        input: "",
+        output: "",
+        delimiter: ",",
+        rootName: "Records",
+        recordName: "Record",
+        firstRowHeaders: true,
+        indent: "2",
+        recordCount: 10,
+        diffChanged: "",
+        diffIgnoreWhitespace: false,
+        diffIgnoreCase: false,
+        diffHtml: "",
+        diffSummary: { added: 0, removed: 0, unchanged: 0 },
+        encodeOperation: "BASE64_ENCODE",
+        statusText: "",
+        statusState: "Information"
+      }), "payloadTools");
+
       this._loadEnvironments();
       this._setActiveFeatureStep("IFLOW_CONFIG");
     },
@@ -181,6 +254,12 @@ sap.ui.define([
 
         const data = await response.json();
         this.getView().getModel("env").setProperty("/environments", data);
+        this.getView().getModel("configExport").setProperty("/environments", [
+          { id: "", name: "Select an environment" }, ...data
+        ]);
+        this.getView().getModel("tenantSearch").setProperty("/environments", [
+          { id: "", name: "Select an environment" }, ...data
+        ]);
       } catch (error) {
         MessageBox.error("Unable to load environments from backend.");
         console.error(error);
@@ -234,7 +313,11 @@ sap.ui.define([
       const supportedFeatures = [
         "IFLOW_CONFIG",
         "VALUE_MAPPING",
-        "DEPLOYMENT_VERSION"
+        "DEPLOYMENT_VERSION",
+        "CONFIG_EXPORT",
+        "TENANT_SEARCH",
+        "YAML_VALIDATOR",
+        "PAYLOAD_TOOLS"
       ];
 
       if (!supportedFeatures.includes(featureKey)) {
@@ -244,6 +327,15 @@ sap.ui.define([
         return;
       }
 
+      if (featureKey === "YAML_VALIDATOR") {
+        this.getView().getModel("payloadTools").setProperty("/tool", "YAML_VALIDATE");
+        this.onPayloadToolChange();
+      } else if (featureKey === "PAYLOAD_TOOLS" &&
+          this.getView().getModel("payloadTools").getProperty("/tool") === "YAML_VALIDATE") {
+        this.getView().getModel("payloadTools").setProperty("/tool", this._lastPayloadTool);
+        this.onPayloadToolChange();
+      }
+
       this.getView()
         .getModel("view")
         .setProperty("/activeFeature", featureKey);
@@ -251,6 +343,815 @@ sap.ui.define([
       this._setActiveFeatureStep(featureKey);
 
       MessageToast.show(`${featureNames[featureKey]} is active.`);
+    },
+
+    _requestFeatureJson: async function (url, body) {
+      const response = await fetch(url, body === undefined ? undefined : {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) {
+        if ((response.headers.get("content-type") || "").includes("application/json")) {
+          const data = await response.json();
+          throw new Error(data.error && data.error.message || `Request failed (${response.status}).`);
+        }
+        throw new Error(`Request failed (${response.status}). Payloads must fit the server's 100 KB request limit.`);
+      }
+      return response.json();
+    },
+
+    onTenantSearchEnvironmentChange: async function () {
+      const model = this.getView().getModel("tenantSearch");
+      const environment = model.getProperty("/environment");
+      const request = ++this._tenantPackageRequest;
+      model.setProperty("/packages", []);
+      model.setProperty("/packageId", "");
+      this.onTenantSearchCriteriaChange();
+      model.setProperty("/packagesLoading", !!environment);
+      if (!environment) {
+        return;
+      }
+      try {
+        const catalog = await this._requestFeatureJson("/api/catalog?environment=" + encodeURIComponent(environment));
+        if (request !== this._tenantPackageRequest) {
+          return;
+        }
+        model.setSizeLimit(Math.max(100, catalog.packages.length));
+        model.setProperty("/packages", catalog.packages);
+      } catch (error) {
+        if (request === this._tenantPackageRequest) {
+          model.setProperty("/statusText", error.message);
+          model.setProperty("/statusState", "Error");
+        }
+      } finally {
+        if (request === this._tenantPackageRequest) {
+          model.setProperty("/packagesLoading", false);
+        }
+      }
+    },
+
+    onTenantSearchCriteriaChange: function () {
+      ++this._tenantSearchRequest;
+      const model = this.getView().getModel("tenantSearch");
+      model.setProperty("/results", []);
+      model.setProperty("/parameters", []);
+      model.setProperty("/mappings", []);
+      model.setProperty("/errors", []);
+      model.setProperty("/summary", {});
+      model.setProperty("/searched", false);
+      model.setProperty("/statusText", "");
+      model.setProperty("/busy", false);
+    },
+
+    onTenantSearch: async function () {
+      const model = this.getView().getModel("tenantSearch");
+      const data = model.getData();
+      if (data.busy || data.packagesLoading) {
+        return;
+      }
+      this.onTenantSearchCriteriaChange();
+      if (!data.environment || !data.keyword.trim() || (data.scope === "PACKAGE" && !data.packageId)) {
+        model.setProperty("/statusText", "Select an environment, enter a keyword, and choose a package for package scope.");
+        model.setProperty("/statusState", "Warning");
+        return;
+      }
+      const keyword = data.keyword.trim();
+      const request = ++this._tenantSearchRequest;
+      model.setProperty("/busy", true);
+      model.setProperty("/resultFilter", "");
+      try {
+        const result = await this._requestFeatureJson("/api/tenant-search", {
+          environment: data.environment, scope: data.scope,
+          packageId: data.scope === "PACKAGE" ? data.packageId : undefined,
+          searchIn: data.searchIn, matchIn: data.matchIn, keyword
+        });
+        if (request !== this._tenantSearchRequest) {
+          return;
+        }
+        model.setSizeLimit(Math.max(100, data.packages.length, result.results.length, result.errors.length));
+        model.setProperty("/results", result.results.map((row) => ({
+          ...row,
+          keyHtml: this._highlightTenantSearchMatch(row.key, keyword),
+          valueHtml: this._highlightTenantSearchMatch(row.value, keyword)
+        })));
+        model.setProperty("/summary", result.summary);
+        model.setProperty("/errors", result.errors);
+        model.setProperty("/searched", true);
+        this._applyTenantSearchResultFilter();
+        const summary = result.summary;
+        model.setProperty("/statusText",
+          `${result.complete ? "Search complete" : "Incomplete search"}: ${summary.totalMatches} match(es). ` +
+          `Fully scanned ${summary.iflowsScanned} iFlow(s) and ${summary.valueMappingsScanned} Value Mapping(s) ` +
+          `across ${summary.packagesInScope} package(s).` +
+          (result.complete ? "" : ` ${summary.errorCount} scan error(s); see details below. Results may be missing.`));
+        model.setProperty("/statusState", result.complete ? "Success" : "Warning");
+      } catch (error) {
+        if (request === this._tenantSearchRequest) {
+          model.setProperty("/statusText", error.message);
+          model.setProperty("/statusState", "Error");
+        }
+      } finally {
+        if (request === this._tenantSearchRequest) {
+          model.setProperty("/busy", false);
+        }
+      }
+    },
+
+    onTenantSearchResultFilter: function (event) {
+      this.getView().getModel("tenantSearch").setProperty("/resultFilter",
+        event.getParameter("newValue") || event.getParameter("query") || "");
+      this._applyTenantSearchResultFilter();
+    },
+
+    _applyTenantSearchResultFilter: function () {
+      const model = this.getView().getModel("tenantSearch");
+      const query = model.getProperty("/resultFilter").trim().toLowerCase();
+      const rows = model.getProperty("/results").filter((row) => [
+        row.environment, row.packageId, row.packageName, row.artifactId, row.artifactName,
+        row.key, row.value, row.schema, row.matchedIn
+      ].join(" ").toLowerCase().includes(query));
+      model.setProperty("/parameters", rows.filter((row) => row.kind === "PARAMETER"));
+      model.setProperty("/mappings", rows.filter((row) => row.kind === "VALUE_MAPPING"));
+    },
+
+    _highlightTenantSearchMatch: function (value, keyword) {
+      const text = String(value);
+      if (!keyword) {
+        return this._escapePayloadHtml(text);
+      }
+      const query = keyword.toLowerCase();
+      const lower = text.toLowerCase();
+      let html = "";
+      let position = 0;
+      let index = lower.indexOf(query);
+      while (index >= 0) {
+        html += this._escapePayloadHtml(text.slice(position, index)) +
+          "<strong>" + this._escapePayloadHtml(text.slice(index, index + keyword.length)) + "</strong>";
+        position = index + keyword.length;
+        index = lower.indexOf(query, position);
+      }
+      return html + this._escapePayloadHtml(text.slice(position));
+    },
+
+    onExportEnvironmentChange: async function () {
+      const model = this.getView().getModel("configExport");
+      const environment = model.getProperty("/environment");
+      const request = ++this._exportCatalogRequest;
+      ++this._exportArtifactRequest;
+      model.setProperty("/packages", []);
+      model.setProperty("/visiblePackages", []);
+      model.setProperty("/searchText", "");
+      model.setProperty("/iflows", []);
+      model.setProperty("/packageId", "");
+      this.onExportSelectionChange();
+      model.setProperty("/artifactsLoading", false);
+      model.setProperty("/catalogLoading", !!environment);
+      if (!environment) {
+        return;
+      }
+      try {
+        const data = await this._requestFeatureJson("/api/catalog?environment=" + encodeURIComponent(environment));
+        if (request !== this._exportCatalogRequest) {
+          return;
+        }
+        model.setSizeLimit(Math.max(100, data.packages.length));
+        model.setProperty("/packages", data.packages.map((pkg) => ({
+          ...pkg,
+          isPackage: true,
+          iflowsLoaded: false,
+          iflows: [{ isPlaceholder: true, artifactName: "Select package to load iFlows" }]
+        })));
+        this._applyExportFilter();
+      } catch (error) {
+        if (request === this._exportCatalogRequest) {
+          model.setProperty("/statusText", error.message);
+          model.setProperty("/statusState", "Error");
+        }
+      } finally {
+        if (request === this._exportCatalogRequest) {
+          model.setProperty("/catalogLoading", false);
+        }
+      }
+    },
+
+    onExportPackageSelect: async function (event) {
+      if (!event.getParameter("selected")) {
+        return;
+      }
+      const model = this.getView().getModel("configExport");
+      const pkg = event.getSource().getBindingContext("configExport").getObject();
+      await this._selectExportPackage(pkg.packageId);
+    },
+
+    onExportTreeToggle: async function (event) {
+      const context = event.getParameter("itemContext");
+      if (event.getParameter("expanded") && context && context.getObject().isPackage) {
+        await this._selectExportPackage(context.getObject().packageId);
+      }
+    },
+
+    _selectExportPackage: async function (packageId) {
+      const model = this.getView().getModel("configExport");
+      const packages = model.getProperty("/packages");
+      const pkg = packages.find((item) => item.packageId === packageId);
+      if (!pkg || (model.getProperty("/packageId") === packageId &&
+          (pkg.iflowsLoaded || model.getProperty("/artifactsLoading")))) {
+        return;
+      }
+      const request = ++this._exportArtifactRequest;
+      packages.forEach((item) => {
+        (item.iflows || []).forEach((artifact) => { artifact.selected = false; });
+      });
+      pkg.iflowsLoaded = false;
+      pkg.iflows = [{ isPlaceholder: true, artifactName: "Loading iFlows..." }];
+      model.setProperty("/packageId", pkg.packageId);
+      model.setProperty("/iflows", []);
+      this.onExportSelectionChange();
+      model.setProperty("/artifactsLoading", true);
+      this._applyExportFilter();
+      try {
+        const data = await this._requestFeatureJson(
+          "/api/package-artifacts?environment=" + encodeURIComponent(model.getProperty("/environment")) +
+          "&packageId=" + encodeURIComponent(pkg.packageId)
+        );
+        if (request !== this._exportArtifactRequest) {
+          return;
+        }
+        pkg.iflows = data.iflows.map((artifact) => ({ ...artifact, packageId: pkg.packageId, selected: false }));
+        pkg.iflowsLoaded = true;
+        model.setSizeLimit(Math.max(100, packages.length, data.iflows.length));
+        model.setProperty("/iflows", pkg.iflows);
+        this._applyExportFilter();
+      } catch (error) {
+        if (request === this._exportArtifactRequest) {
+          model.setProperty("/statusText", error.message);
+          model.setProperty("/statusState", "Error");
+        }
+      } finally {
+        if (request === this._exportArtifactRequest) {
+          model.setProperty("/artifactsLoading", false);
+        }
+      }
+    },
+
+    onExportSearch: function (event) {
+      this.getView().getModel("configExport").setProperty("/searchText",
+        event.getParameter("newValue") || event.getParameter("query") || "");
+      this._applyExportFilter();
+    },
+
+    _applyExportFilter: function () {
+      const model = this.getView().getModel("configExport");
+      model.setProperty("/visiblePackages", this._filterPackages(
+        model.getProperty("/packages"), model.getProperty("/searchText")
+      ));
+      const tree = this.byId("exportTree");
+      const index = tree.getItems().findIndex((item) => {
+        const node = item.getBindingContext("configExport").getObject();
+        return node.isPackage && node.packageId === model.getProperty("/packageId");
+      });
+      if (index >= 0) {
+        tree.expand(index);
+      }
+    },
+
+    onExportSelectAll: function (event) {
+      const model = this.getView().getModel("configExport");
+      const iflows = model.getProperty("/iflows");
+      const selected = event.getParameter("selected");
+      iflows.forEach((artifact) => { artifact.selected = selected; });
+      model.setProperty("/iflows", iflows);
+      this.onExportSelectionChange();
+    },
+
+    onExportSelectionChange: function () {
+      ++this._exportResultRequest;
+      const model = this.getView().getModel("configExport");
+      const iflows = model.getProperty("/iflows");
+      const selectedCount = iflows.filter((artifact) => artifact.selected).length;
+      model.setProperty("/allIflowsSelected", iflows.length > 0 && selectedCount === iflows.length);
+      model.setProperty("/someIflowsSelected", selectedCount > 0 && selectedCount < iflows.length);
+      model.setProperty("/output", "");
+      model.setProperty("/statusText", "");
+      model.setProperty("/exporting", false);
+    },
+
+    onExportConfiguration: async function () {
+      const model = this.getView().getModel("configExport");
+      const data = model.getData();
+      if (data.exporting || data.catalogLoading || data.artifactsLoading) {
+        return;
+      }
+      const artifactIds = data.iflows.filter((artifact) => artifact.selected).map((artifact) => artifact.artifactId);
+      if (!data.environment || !data.packageId || !artifactIds.length) {
+        model.setProperty("/statusText", "Select an environment, one package, and at least one iFlow.");
+        model.setProperty("/statusState", "Warning");
+        return;
+      }
+      model.setProperty("/exporting", true);
+      model.setProperty("/statusText", "");
+      model.setProperty("/output", "");
+      const request = ++this._exportResultRequest;
+      try {
+        const result = await this._requestFeatureJson("/api/configuration-export", {
+          environment: data.environment, packageId: data.packageId, artifactIds, format: data.format
+        });
+        if (request !== this._exportResultRequest) {
+          return;
+        }
+        model.setProperty("/output", result.content);
+        model.setProperty("/statusText", `Exported ${result.parameterCount} parameter(s) from ${result.artifactCount} iFlow(s).`);
+        model.setProperty("/statusState", "Success");
+      } catch (error) {
+        if (request !== this._exportResultRequest) {
+          return;
+        }
+        model.setProperty("/statusText", error.message);
+        model.setProperty("/statusState", "Error");
+      } finally {
+        if (request === this._exportResultRequest) {
+          model.setProperty("/exporting", false);
+        }
+      }
+    },
+
+    /* ------------------------------------------------------------------
+     * Payload Tools
+     * ------------------------------------------------------------------ */
+
+    onPayloadToolChange: function () {
+      ++this._payloadValidationRequest;
+      const model = this.getView().getModel("payloadTools");
+      if (model.getProperty("/tool") !== "YAML_VALIDATE") {
+        this._lastPayloadTool = model.getProperty("/tool");
+      }
+      model.setProperty("/validating", false);
+      model.setProperty("/yamlFormatted", false);
+      model.setProperty("/output", "");
+      this._setPayloadStatus("", "Information");
+    },
+
+    onPayloadConversionTypeChange: function () {
+      const model = this.getView().getModel("payloadTools");
+      model.setProperty("/output", "");
+      this._setPayloadStatus("", "Information");
+    },
+
+    onPayloadRun: function () {
+      return this._runPayloadTool(false);
+    },
+
+    onPayloadFormatYaml: function () {
+      return this._runPayloadTool(true);
+    },
+
+    _runPayloadTool: async function (formatYaml) {
+      const model = this.getView().getModel("payloadTools");
+      const data = model.getData();
+      const input = data.input || "";
+
+      if (data.tool === "DIFF") {
+        if (!input.trim() && !(data.diffChanged || "").trim()) {
+          this._setPayloadStatus("Provide the original and changed text to compare.", "Warning");
+          return;
+        }
+      } else if (!input.trim()) {
+        this._setPayloadStatus("Paste a payload into the input area or load a sample first.", "Warning");
+        return;
+      }
+
+      const indent = parseInt(data.indent, 10) || 2;
+      const delimiter = data.delimiter === "TAB" ? "\t" : data.delimiter || ",";
+      const request = ++this._payloadValidationRequest;
+      model.setProperty("/yamlFormatted", false);
+
+      try {
+        let output = "";
+        let message = "Done.";
+
+        if (data.tool.endsWith("_VALIDATE")) {
+          const format = data.tool.replace("_VALIDATE", "");
+          model.setProperty("/validating", true);
+          model.setProperty("/output", "");
+          this._setPayloadStatus("", "Information");
+          const result = await this._requestFeatureJson(
+            formatYaml ? "/api/payload-tools/format-yaml" : "/api/payload-tools/validate", { format, input }
+          );
+          if (request !== this._payloadValidationRequest) {
+            return;
+          }
+          const location = result.line ? ` (line ${result.line}${result.column ? ", column " + result.column : ""})` : "";
+          message = result.message + location;
+          model.setProperty("/output", formatYaml ? result.output : message);
+          model.setProperty("/yamlFormatted", formatYaml && result.valid);
+          this._setPayloadStatus(message, result.valid ? "Success" : "Error");
+          return;
+        } else if (data.tool === "CONVERT") {
+          switch (data.conversionType) {
+            case "CSV_TO_XML":
+              output = PayloadToolsService.csvToXml(input, {
+                delimiter: delimiter,
+                rootName: data.rootName,
+                recordName: data.recordName,
+                firstRowHeaders: data.firstRowHeaders,
+                indent: indent
+              });
+              message = "CSV converted to XML.";
+              break;
+            case "XML_TO_CSV":
+              output = PayloadToolsService.xmlToCsv(input, { delimiter: delimiter });
+              message = "XML converted to CSV.";
+              break;
+            case "JSON_TO_XML":
+              output = PayloadToolsService.jsonToXml(input, {
+                rootName: data.rootName,
+                recordName: data.recordName,
+                indent: indent
+              });
+              message = "JSON converted to XML.";
+              break;
+            case "XML_TO_JSON":
+              output = PayloadToolsService.xmlToJson(input, { indent: indent });
+              message = "XML converted to JSON.";
+              break;
+            default:
+              this._setPayloadStatus("Select a conversion type first.", "Warning");
+              return;
+          }
+        } else if (data.tool === "JSON_FORMAT") {
+          output = PayloadToolsService.formatJson(input, indent);
+          message = "JSON formatted.";
+        } else if (data.tool === "XML_FORMAT") {
+          output = PayloadToolsService.formatXml(input, indent);
+          message = "XML formatted.";
+        } else if (data.tool === "TEST_DATA") {
+          const count = parseInt(data.recordCount, 10) || 10;
+          output = PayloadToolsService.generateTestData(input, {
+            count: count,
+            indent: indent,
+            delimiter: delimiter
+          });
+          message = `Generated ${count} test data record(s) from the ${PayloadToolsService.detectFormat(input)} sample.`;
+        } else if (data.tool === "DIFF") {
+          const diff = PayloadToolsService.diffLines(input, data.diffChanged || "", {
+            ignoreWhitespace: data.diffIgnoreWhitespace,
+            ignoreCase: data.diffIgnoreCase
+          });
+          model.setProperty("/diffHtml", this._buildDiffHtml(diff.sideBySide));
+          model.setProperty("/diffSummary", diff.summary);
+          output = diff.unified;
+          message = `${diff.summary.added} added, ${diff.summary.removed} removed, ${diff.summary.unchanged} unchanged line(s).`;
+        } else if (data.tool === "ENCODE") {
+          switch (data.encodeOperation) {
+            case "BASE64_ENCODE":
+              output = PayloadToolsService.base64Encode(input);
+              message = "Text encoded to Base64.";
+              break;
+            case "BASE64_DECODE":
+              output = PayloadToolsService.base64Decode(input);
+              message = "Base64 decoded to text.";
+              break;
+            case "URL_ENCODE":
+              output = PayloadToolsService.urlEncode(input);
+              message = "Text URL-encoded.";
+              break;
+            case "URL_DECODE":
+              output = PayloadToolsService.urlDecode(input);
+              message = "URL-encoded text decoded.";
+              break;
+            default:
+              this._setPayloadStatus("Select an encode/decode operation first.", "Warning");
+              return;
+          }
+        }
+
+        model.setProperty("/output", output);
+        this._setPayloadStatus(message, "Success");
+      } catch (error) {
+        if (request !== this._payloadValidationRequest) {
+          return;
+        }
+        model.setProperty("/output", "");
+        if (data.tool === "DIFF") {
+          model.setProperty("/diffHtml", "");
+          model.setProperty("/diffSummary", { added: 0, removed: 0, unchanged: 0 });
+        }
+        this._setPayloadStatus(error.message, "Error");
+      } finally {
+        if (request === this._payloadValidationRequest) {
+          model.setProperty("/validating", false);
+        }
+      }
+    },
+
+    onPayloadMinify: function () {
+      const model = this.getView().getModel("payloadTools");
+      const data = model.getData();
+      const input = data.input || "";
+
+      if (!input.trim()) {
+        this._setPayloadStatus("Paste a payload into the input area or load a sample first.", "Warning");
+        return;
+      }
+
+      try {
+        let output;
+        if (data.tool === "JSON_FORMAT") {
+          output = PayloadToolsService.minifyJson(input);
+        } else {
+          output = PayloadToolsService.minifyXml(input);
+        }
+        model.setProperty("/output", output);
+        this._setPayloadStatus(
+          data.tool === "JSON_FORMAT" ? "JSON minified." : "XML minified.",
+          "Success"
+        );
+      } catch (error) {
+        model.setProperty("/output", "");
+        this._setPayloadStatus(error.message, "Error");
+      }
+    },
+
+    onPayloadLoadSample: function () {
+      this.onPayloadToolChange();
+      const model = this.getView().getModel("payloadTools");
+      const data = model.getData();
+
+      const csvSample = [
+        "EmployeeId,FirstName,LastName,Email,HireDate,City,Salary",
+        "10001,Jane,Smith,jane.smith@example.com,2023-04-01,Dallas,55000.50",
+        '10002,John,Brown,john.brown@example.com,2022-11-15,"Salt Lake City",61200.00'
+      ].join("\n");
+
+      const xmlSample = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<Employees>",
+        '  <Employee id="10001">',
+        "    <FirstName>Jane</FirstName>",
+        "    <LastName>Smith</LastName>",
+        "    <Email>jane.smith@example.com</Email>",
+        "    <HireDate>2023-04-01</HireDate>",
+        "    <Address><City>Dallas</City><State>TX</State></Address>",
+        "  </Employee>",
+        '  <Employee id="10002">',
+        "    <FirstName>John</FirstName>",
+        "    <LastName>Brown</LastName>",
+        "    <Email>john.brown@example.com</Email>",
+        "    <HireDate>2022-11-15</HireDate>",
+        "    <Address><City>Denver</City><State>CO</State></Address>",
+        "  </Employee>",
+        "</Employees>"
+      ].join("\n");
+
+      const jsonSample = JSON.stringify({
+        Employees: [
+          {
+            employeeId: 10001,
+            firstName: "Jane",
+            lastName: "Smith",
+            email: "jane.smith@example.com",
+            hireDate: "2023-04-01",
+            active: true,
+            salary: 55000.5,
+            address: { city: "Dallas", state: "TX", zipCode: "75201" }
+          }
+        ]
+      }, null, 2);
+
+      const messyJsonSample = '{"orderId":"ORD-00045","status":"OPEN","items":[{"sku":"COF-100","qty":2,"price":12.5},{"sku":"TEA-200","qty":1,"price":8.75}],"customer":{"name":"Jane Smith","email":"jane.smith@example.com"}}';
+
+      const messyXmlSample = '<Order id="ORD-00045"><Status>OPEN</Status><Items><Item><Sku>COF-100</Sku><Qty>2</Qty></Item><Item><Sku>TEA-200</Sku><Qty>1</Qty></Item></Items></Order>';
+
+      let sample;
+      if (data.tool === "CONVERT") {
+        switch (data.conversionType) {
+          case "CSV_TO_XML":
+            sample = csvSample;
+            break;
+          case "XML_TO_CSV":
+          case "XML_TO_JSON":
+            sample = xmlSample;
+            break;
+          case "JSON_TO_XML":
+          default:
+            sample = jsonSample;
+            break;
+        }
+      } else if (data.tool === "YAML_VALIDATE") {
+        sample = "package: Orders\nartifacts:\n  - id: OrderFlow\n    parameters:\n      endpoint: https://example.com/orders\n      retries: 3\n";
+      } else if (data.tool === "JSON_FORMAT" || data.tool === "JSON_VALIDATE") {
+        sample = messyJsonSample;
+      } else if (data.tool === "XML_FORMAT" || data.tool === "XML_VALIDATE") {
+        sample = messyXmlSample;
+      } else if (data.tool === "DIFF") {
+        sample = [
+          "endpointUrl=https://api.example.com/v1",
+          "retryCount=3",
+          "timeoutSeconds=30",
+          "logLevel=INFO",
+          "enableArchiving=true"
+        ].join("\n");
+        model.setProperty("/diffChanged", [
+          "endpointUrl=https://api.example.com/v2",
+          "retryCount=5",
+          "timeoutSeconds=30",
+          "enableArchiving=true",
+          "notifyOnError=true"
+        ].join("\n"));
+        model.setProperty("/diffHtml", "");
+        model.setProperty("/diffSummary", { added: 0, removed: 0, unchanged: 0 });
+      } else if (data.tool === "ENCODE") {
+        const plainSample = 'user=Jane Smith&scope=read write&redirect=https://app.example.com/callback?id=42';
+        switch (data.encodeOperation) {
+          case "BASE64_DECODE":
+            sample = PayloadToolsService.base64Encode('{"orderId":"ORD-00045","status":"OPEN","customer":"Jane Smith"}');
+            break;
+          case "URL_DECODE":
+            sample = PayloadToolsService.urlEncode(plainSample);
+            break;
+          default:
+            sample = plainSample;
+            break;
+        }
+      } else {
+        sample = jsonSample;
+      }
+
+      model.setProperty("/input", sample);
+      model.setProperty("/output", "");
+      this._setPayloadStatus("Sample payload loaded into the input area.", "Information");
+    },
+
+    onPayloadUseOutputAsInput: function () {
+      const model = this.getView().getModel("payloadTools");
+      const output = model.getProperty("/output");
+
+      if (!output) {
+        return;
+      }
+
+      model.setProperty("/input", output);
+      model.setProperty("/output", "");
+      this._setPayloadStatus("Output moved to the input area.", "Information");
+    },
+
+    onPayloadCopyOutput: async function () {
+      const output = this.getView().getModel("payloadTools").getProperty("/output");
+      await this._copyOutputToClipboard(output);
+    },
+
+    onExportCopyOutput: async function () {
+      const output = this.getView().getModel("configExport").getProperty("/output");
+      await this._copyOutputToClipboard(output);
+    },
+
+    _copyOutputToClipboard: async function (output) {
+      if (!output) {
+        MessageToast.show("No output to copy.");
+        return;
+      }
+
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(output);
+        } else {
+          const textarea = document.createElement("textarea");
+          textarea.value = output;
+          textarea.style.position = "fixed";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          try {
+            textarea.select();
+            if (!document.execCommand("copy")) {
+              throw new Error("The browser rejected the clipboard copy request.");
+            }
+          } finally {
+            document.body.removeChild(textarea);
+          }
+        }
+        MessageToast.show("Output copied to clipboard.");
+      } catch (error) {
+        MessageToast.show("Unable to copy to clipboard in this browser.");
+        console.error(error);
+      }
+    },
+
+    onPayloadDownloadOutput: function () {
+      const output = this.getView().getModel("payloadTools").getProperty("/output");
+
+      if (!output) {
+        return;
+      }
+
+      const model = this.getView().getModel("payloadTools");
+      const tool = model.getProperty("/tool");
+      let extension;
+      let mimeType;
+
+      if (tool === "YAML_VALIDATE" && model.getProperty("/yamlFormatted")) {
+        extension = "yaml";
+        mimeType = "application/yaml";
+      } else if (tool === "DIFF") {
+        extension = "diff";
+        mimeType = "text/plain";
+      } else if (tool === "ENCODE") {
+        extension = "txt";
+        mimeType = "text/plain";
+      } else {
+        const format = PayloadToolsService.detectFormat(output);
+        const extensions = { XML: "xml", JSON: "json", CSV: "csv" };
+        const mimeTypes = {
+          XML: "application/xml",
+          JSON: "application/json",
+          CSV: "text/csv"
+        };
+        extension = extensions[format] || "txt";
+        mimeType = mimeTypes[format] || "text/plain";
+      }
+
+      const blob = new Blob([output], { type: mimeType + ";charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "payload-tools-output." + extension;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    },
+
+    onPayloadClear: function () {
+      this.onPayloadToolChange();
+      const model = this.getView().getModel("payloadTools");
+      model.setProperty("/input", "");
+      model.setProperty("/output", "");
+      model.setProperty("/diffChanged", "");
+      model.setProperty("/diffHtml", "");
+      model.setProperty("/diffSummary", { added: 0, removed: 0, unchanged: 0 });
+      this._setPayloadStatus("", "Information");
+    },
+
+    _escapePayloadHtml: function (text) {
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    },
+
+    /*
+     * Renders the aligned side-by-side diff rows as HTML, mimicking the
+     * two-pane layout of Notepad++ Compare / online diff checkers:
+     * line numbers per side, red/green full-row backgrounds, hatched
+     * filler cells, and darker word-level change highlights.
+     */
+    _buildDiffHtml: function (sideBySideRows) {
+      const escape = this._escapePayloadHtml;
+
+      const renderCell = (number, type, segments, side) => {
+        let cellClass = "payloadDiffCell";
+        if (type === "REMOVED") {
+          cellClass += " payloadDiffRemoved";
+        } else if (type === "ADDED") {
+          cellClass += " payloadDiffAdded";
+        } else if (type === "EMPTY") {
+          cellClass += " payloadDiffEmpty";
+        }
+
+        const marker = type === "REMOVED" ? "-" : type === "ADDED" ? "+" : "";
+        const wordClass = side === "left" ? "payloadDiffWordRemoved" : "payloadDiffWordAdded";
+        const content = segments
+          .map((segment) => (
+            segment.changed
+              ? `<span class="${wordClass}">${escape(segment.text)}</span>`
+              : escape(segment.text)
+          ))
+          .join("");
+
+        return `<div class="${cellClass}">` +
+          `<span class="payloadDiffNum">${escape(number)}</span>` +
+          `<span class="payloadDiffMarker">${marker}</span>` +
+          `<span class="payloadDiffCode">${content || "&#160;"}</span>` +
+          `</div>`;
+      };
+
+      const body = sideBySideRows
+        .map((row) => (
+          `<div class="payloadDiffRow">` +
+          renderCell(row.leftNumber, row.leftType, row.leftSegments, "left") +
+          renderCell(row.rightNumber, row.rightType, row.rightSegments, "right") +
+          `</div>`
+        ))
+        .join("");
+
+      return `<div class="payloadDiffView">${body}</div>`;
+    },
+
+    _setPayloadStatus: function (text, state) {
+      const model = this.getView().getModel("payloadTools");
+      model.setProperty("/statusText", text);
+      model.setProperty("/statusState", state || "Information");
     },
 
     onDeploymentModeChange: function (event) {
