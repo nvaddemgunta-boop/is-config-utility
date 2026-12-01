@@ -8,6 +8,9 @@ const { getMockCatalog } = require("./srv/lib/mock-catalog-service");
 const { compareMockArtifacts } = require("./srv/lib/mock-compare-service");
 const { getCatalog, getPackageArtifacts } = require("./srv/lib/catalog-service");
 const { compareArtifacts } = require("./srv/lib/compare-service");
+const { exportConfiguration } = require("./srv/lib/configuration-export-service");
+const { validatePayload, formatYaml } = require("./srv/lib/payload-validation-service");
+const { searchTenantConfiguration } = require("./srv/lib/tenant-search-service");
 
 const { getValueMappingPackageCatalog, getValueMappingsForPackage, clearValueMappingCache} = require("./srv/lib/value-mapping-catalog-service");
 const { compareValueMappings } = require("./srv/lib/value-mapping-compare-service");
@@ -21,6 +24,42 @@ const { IntegrationSuiteClient } = require("./srv/lib/integration-suite-client")
 
 cds.on("bootstrap", (app) => {
   app.use(express.json());
+
+  app.post("/api/tenant-search", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(await searchTenantConfiguration(req.body));
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
+
+  app.post("/api/configuration-export", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(await exportConfiguration(req.body));
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
+
+  app.post("/api/payload-tools/validate", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(validatePayload(req.body));
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
+
+  app.post("/api/payload-tools/format-yaml", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(formatYaml(req.body));
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
 
   /**
    * GET /api/environments

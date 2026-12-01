@@ -1,5 +1,6 @@
 const { IntegrationSuiteClient } = require("./integration-suite-client");
 const { validateEnvironment } = require("./environment-config");
+const { mapWithConcurrency } = require("./async-utils");
 
 const MAX_PACKAGE_SELECTION = 1000;
 const PACKAGE_CONCURRENCY = 3;
@@ -447,27 +448,6 @@ function safeRuntimeErrorMessage(error) {
 
 function isNotFound(error) {
   return error?.statusCode === 404 || error?.response?.status === 404;
-}
-
-async function mapWithConcurrency(items, concurrency, callback) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-
-  async function worker() {
-    while (true) {
-      const index = nextIndex;
-      nextIndex += 1;
-      if (index >= items.length) {
-        return;
-      }
-      results[index] = await callback(items[index], index);
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, worker)
-  );
-  return results;
 }
 
 module.exports = {

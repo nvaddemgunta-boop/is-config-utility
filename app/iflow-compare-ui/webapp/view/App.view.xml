@@ -275,6 +275,7 @@
                       }
                     }">
 
+                    <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" minHeight="0" /></layoutData>
                     <CustomTreeItem>
                       <HBox alignItems="Center" width="100%">
                         <CheckBox
@@ -337,6 +338,7 @@
                       }
                     }">
 
+                    <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" minHeight="0" /></layoutData>
                     <CustomTreeItem>
                       <HBox alignItems="Center" width="100%">
                         <CheckBox
@@ -679,6 +681,7 @@
                     }
                   }">
 
+                  <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" minHeight="0" /></layoutData>
                   <CustomTreeItem>
                     <HBox
                       width="100%"
@@ -750,6 +753,7 @@
                     }
                   }">
 
+                  <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" minHeight="0" /></layoutData>
                   <CustomTreeItem>
                     <HBox
                       width="100%"
@@ -1380,6 +1384,529 @@
               </List>
             </VBox>
           </Panel>
+        </VBox>
+
+        <VBox visible="{= ${view>/activeFeature} === 'TENANT_SEARCH' }"
+          busy="{tenantSearch>/busy}" busyIndicatorDelay="0">
+          <Panel width="100%" class="sapUiSmallMarginBottom">
+            <VBox class="sapUiSmallMargin">
+              <Title text="Tenant Configuration Search" level="H3" />
+              <Text text="Search externalized iFlow parameters and Value Mapping entries in one environment. Matches use a case-insensitive, literal substring. Whole-tenant scans may take several minutes." />
+            </VBox>
+          </Panel>
+          <MessageStrip type="Information" showIcon="true" class="sapUiSmallMarginBottom"
+            text="Read-only search uses design-time versions. Parameter keys/values and Value Mapping source/target values are searchable. Results can contain sensitive configuration; handle them securely." />
+          <HBox wrap="Wrap" alignItems="End" class="environmentSelectionRow sapUiSmallMarginBottom">
+            <VBox class="environmentSelectionField">
+              <Label text="Environment" />
+              <Select width="100%" forceSelection="false" selectedKey="{tenantSearch>/environment}"
+                items="{tenantSearch>/environments}" change=".onTenantSearchEnvironmentChange">
+                <core:Item key="{tenantSearch>id}" text="{tenantSearch>name}" />
+              </Select>
+            </VBox>
+            <VBox class="environmentSelectionField">
+              <Label text="Scope" />
+              <SegmentedButton selectedKey="{tenantSearch>/scope}" selectionChange=".onTenantSearchCriteriaChange">
+                <items>
+                  <SegmentedButtonItem key="TENANT" text="Whole Tenant" />
+                  <SegmentedButtonItem key="PACKAGE" text="Specific Package" />
+                </items>
+              </SegmentedButton>
+            </VBox>
+            <VBox class="environmentSelectionField" visible="{= ${tenantSearch>/scope} === 'PACKAGE' }"
+              busy="{tenantSearch>/packagesLoading}">
+              <Label text="Package" />
+              <ComboBox width="100%" placeholder="Select one package"
+                selectedKey="{tenantSearch>/packageId}" items="{tenantSearch>/packages}"
+                showSecondaryValues="true" filterSecondaryValues="true"
+                change=".onTenantSearchCriteriaChange" enabled="{= !!${tenantSearch>/environment} }">
+                <core:ListItem key="{tenantSearch>packageId}" text="{tenantSearch>packageName}"
+                  additionalText="{tenantSearch>packageId}" />
+              </ComboBox>
+            </VBox>
+          </HBox>
+          <HBox wrap="Wrap" alignItems="End" class="environmentSelectionRow sapUiSmallMarginBottom">
+            <VBox class="environmentSelectionField">
+              <Label text="Search In" />
+              <Select width="100%" selectedKey="{tenantSearch>/searchIn}" change=".onTenantSearchCriteriaChange">
+                <core:Item key="BOTH" text="External Parameters and Value Mappings" />
+                <core:Item key="PARAMETERS" text="External Parameters" />
+                <core:Item key="VALUE_MAPPINGS" text="Value Mappings" />
+              </Select>
+            </VBox>
+            <VBox class="environmentSelectionField">
+              <Label text="Match In" />
+              <Select width="100%" selectedKey="{tenantSearch>/matchIn}" change=".onTenantSearchCriteriaChange">
+                <core:Item key="BOTH" text="Keys and Values" />
+                <core:Item key="KEY" text="Parameter Key / Mapping Source Value" />
+                <core:Item key="VALUE" text="Parameter Value / Mapping Target Value" />
+              </Select>
+            </VBox>
+            <VBox class="environmentSelectionField">
+              <Label text="Keyword" />
+              <Input width="100%" value="{tenantSearch>/keyword}" valueLiveUpdate="true"
+                placeholder="Enter a literal keyword" liveChange=".onTenantSearchCriteriaChange"
+                submit=".onTenantSearch" />
+            </VBox>
+            <Button text="Search" icon="sap-icon://search" type="Emphasized" press=".onTenantSearch"
+              enabled="{= !!${tenantSearch>/environment} &amp;&amp; !!${tenantSearch>/keyword} &amp;&amp; !${tenantSearch>/packagesLoading} }" />
+          </HBox>
+          <MessageStrip text="{tenantSearch>/statusText}" type="{tenantSearch>/statusState}"
+            visible="{= !!${tenantSearch>/statusText} }" showIcon="true" class="sapUiSmallMarginBottom" />
+          <Panel headerText="Scan Errors - Results May Be Incomplete" expandable="true" expanded="false"
+            visible="{= ${tenantSearch>/errors}.length > 0 }" class="sapUiSmallMarginBottom">
+            <List items="{tenantSearch>/errors}">
+              <CustomListItem>
+                <VBox class="sapUiTinyMargin">
+                  <Text text="{= ${tenantSearch>packageId} + ' / ' + ${tenantSearch>artifactId} + ' - ' + ${tenantSearch>stage} }" />
+                  <Text text="{= ${tenantSearch>code} + ': ' + ${tenantSearch>message} }" />
+                </VBox>
+              </CustomListItem>
+            </List>
+          </Panel>
+          <VBox visible="{tenantSearch>/searched}">
+            <HBox wrap="Wrap" class="runtimeSummaryRow sapUiSmallMarginBottom">
+              <ObjectStatus text="{= ${tenantSearch>/summary/parameterMatches} + ' Parameter Matches' }" state="Information" />
+              <ObjectStatus text="{= ${tenantSearch>/summary/valueMappingMatches} + ' Value Mapping Matches' }" state="Information" />
+              <ObjectStatus text="{= ${tenantSearch>/summary/totalMatches} + ' Total Matches' }" state="Information" />
+            </HBox>
+            <SearchField width="100%" placeholder="Filter results by package, artifact, key, value, or schema"
+              value="{tenantSearch>/resultFilter}" liveChange=".onTenantSearchResultFilter"
+              search=".onTenantSearchResultFilter" class="sapUiSmallMarginBottom" />
+            <Panel headerText="External Parameter Results" class="sapUiSmallMarginBottom">
+              <Table items="{tenantSearch>/parameters}" growing="true" growingThreshold="50"
+                noDataText="No matching parameters in the returned results (or current filter).">
+                <columns>
+                  <Column width="7%"><Text text="Environment" /></Column>
+                  <Column width="19%"><Text text="Package" /></Column>
+                  <Column width="21%"><Text text="iFlow / Version" /></Column>
+                  <Column width="20%"><Text text="Parameter Key" /></Column>
+                  <Column width="25%"><Text text="Value" /></Column>
+                  <Column width="8%"><Text text="Match" /></Column>
+                </columns>
+                <items>
+                  <ColumnListItem>
+                    <cells>
+                      <Text text="{tenantSearch>environment}" />
+                      <Text text="{tenantSearch>packageName}" tooltip="{tenantSearch>packageId}" />
+                      <VBox>
+                        <Text text="{tenantSearch>artifactName}" tooltip="{tenantSearch>artifactId}" />
+                        <ObjectStatus text="{= 'Version: ' + ${tenantSearch>version} }" state="Information" />
+                      </VBox>
+                      <FormattedText htmlText="{tenantSearch>keyHtml}" class="tenantSearchMatch" />
+                      <FormattedText htmlText="{tenantSearch>valueHtml}" class="tenantSearchMatch" />
+                      <ObjectStatus text="{= ${tenantSearch>matchedIn} === 'BOTH' ? 'Key + Value' : ${tenantSearch>matchedIn} === 'KEY' ? 'Key' : 'Value' }" state="Information" />
+                    </cells>
+                  </ColumnListItem>
+                </items>
+              </Table>
+            </Panel>
+            <Panel headerText="Value Mapping Results" class="sapUiSmallMarginBottom">
+              <Table items="{tenantSearch>/mappings}" growing="true" growingThreshold="50"
+                noDataText="No matching Value Mapping entries in the returned results (or current filter).">
+                <columns>
+                  <Column width="7%"><Text text="Environment" /></Column>
+                  <Column width="15%"><Text text="Package" /></Column>
+                  <Column width="18%"><Text text="Value Mapping / Version" /></Column>
+                  <Column width="20%"><Text text="Schema (Agency / Identifier)" /></Column>
+                  <Column width="16%"><Text text="Source Value (Key)" /></Column>
+                  <Column width="16%"><Text text="Target Value" /></Column>
+                  <Column width="8%"><Text text="Match" /></Column>
+                </columns>
+                <items>
+                  <ColumnListItem>
+                    <cells>
+                      <Text text="{tenantSearch>environment}" />
+                      <Text text="{tenantSearch>packageName}" tooltip="{tenantSearch>packageId}" />
+                      <VBox>
+                        <Text text="{tenantSearch>artifactName}" tooltip="{tenantSearch>artifactId}" />
+                        <ObjectStatus text="{= 'Version: ' + ${tenantSearch>version} }" state="Information" />
+                      </VBox>
+                      <Text text="{tenantSearch>schema}" />
+                      <FormattedText htmlText="{tenantSearch>keyHtml}" class="tenantSearchMatch" />
+                      <FormattedText htmlText="{tenantSearch>valueHtml}" class="tenantSearchMatch" />
+                      <ObjectStatus text="{= ${tenantSearch>matchedIn} === 'BOTH' ? 'Key + Value' : ${tenantSearch>matchedIn} === 'KEY' ? 'Key' : 'Value' }" state="Information" />
+                    </cells>
+                  </ColumnListItem>
+                </items>
+              </Table>
+            </Panel>
+          </VBox>
+        </VBox>
+
+        <VBox visible="{= ${view>/activeFeature} === 'CONFIG_EXPORT' }"
+          busy="{configExport>/exporting}" busyIndicatorDelay="0">
+          <Title text="Configuration Export" level="H3" class="sapUiSmallMarginBottom" />
+          <MessageStrip
+            text="Select one package using its radio button, then check one or more iFlows. The generated configuration appears on the right, without downloading a file. Results may contain sensitive configuration."
+            type="Information" showIcon="true" class="sapUiSmallMarginBottom" />
+          <HBox wrap="Wrap" alignItems="End" class="environmentSelectionRow sapUiSmallMarginBottom">
+            <VBox class="environmentSelectionField">
+              <Label text="Environment" />
+              <Select width="100%" forceSelection="false" selectedKey="{configExport>/environment}"
+                items="{configExport>/environments}" change=".onExportEnvironmentChange">
+                <core:Item key="{configExport>id}" text="{configExport>name}" />
+              </Select>
+            </VBox>
+            <VBox class="environmentSelectionField">
+              <Label text="Output Format" />
+              <Select width="100%" selectedKey="{configExport>/format}" change=".onExportSelectionChange">
+                <core:Item key="CSV" text="CSV" />
+                <core:Item key="JSON" text="JSON" />
+                <core:Item key="YAML" text="YAML" />
+              </Select>
+            </VBox>
+            <Button text="Export Configuration" icon="sap-icon://process" type="Emphasized"
+              enabled="{= !!${configExport>/packageId} &amp;&amp; !${configExport>/artifactsLoading} }"
+              press=".onExportConfiguration" />
+          </HBox>
+          <MessageStrip text="{configExport>/statusText}" type="{configExport>/statusState}"
+            visible="{= !!${configExport>/statusText} }" showIcon="true" class="sapUiSmallMarginBottom" />
+          <HBox width="100%" height="70vh" minHeight="440px" renderType="Bare" class="sapUiSmallMarginTop">
+            <Panel headerText="Packages / iFlows" width="100%" height="100%" class="packageListPanel"
+              busy="{= ${configExport>/catalogLoading} || ${configExport>/artifactsLoading} }">
+              <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" /></layoutData>
+              <VBox width="100%" height="100%" class="packageListVBox">
+                <SearchField width="100%" placeholder="Search packages or loaded iFlows"
+                  value="{configExport>/searchText}" liveChange=".onExportSearch" search=".onExportSearch"
+                  class="sapUiSmallMarginBottom" />
+                <CheckBox text="Select All iFlows"
+                  tooltip="Select or clear every iFlow in the selected package, including filtered-out iFlows."
+                  selected="{= ${configExport>/allIflowsSelected} || ${configExport>/someIflowsSelected} }"
+                  partiallySelected="{configExport>/someIflowsSelected}"
+                  enabled="{= !!${configExport>/packageId} &amp;&amp; ${configExport>/iflows}.length > 0 &amp;&amp; !${configExport>/artifactsLoading} }"
+                  select=".onExportSelectAll" />
+                <Tree id="exportTree" width="100%" height="100%" class="packageListTree"
+                  noDataText="Select an environment to load packages."
+                  toggleOpenState=".onExportTreeToggle"
+                  items="{path: 'configExport>/visiblePackages', parameters: {arrayNames: ['iflows']}}">
+                  <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" minHeight="0" /></layoutData>
+                  <CustomTreeItem>
+                    <HBox alignItems="Center" width="100%">
+                      <RadioButton groupName="configurationExportPackage"
+                        visible="{= !!${configExport>isPackage} }"
+                        text="{configExport>packageName}" tooltip="{configExport>packageId}"
+                        selected="{= !!${configExport>isPackage} &amp;&amp; ${configExport>packageId} === ${configExport>/packageId} }"
+                        select=".onExportPackageSelect" />
+                      <CheckBox selected="{configExport>selected}" text="{configExport>artifactName}"
+                        visible="{= !${configExport>isPackage} &amp;&amp; !${configExport>isPlaceholder} }"
+                        enabled="{= ${configExport>packageId} === ${configExport>/packageId} }"
+                        tooltip="{configExport>artifactId}" select=".onExportSelectionChange" />
+                      <Text text="{configExport>artifactName}" visible="{= !!${configExport>isPlaceholder} }" />
+                      <ObjectStatus text="{= 'Version: ' + ${configExport>version} }"
+                        visible="{= !!${configExport>version} }" state="Information" />
+                    </HBox>
+                  </CustomTreeItem>
+                </Tree>
+              </VBox>
+            </Panel>
+            <Panel width="100%" height="100%"
+              class="packageListPanel sapUiSmallMarginBegin">
+              <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" /></layoutData>
+              <headerToolbar>
+                <Toolbar>
+                  <Title text="Export Result" level="H4" />
+                  <ToolbarSpacer />
+                  <Button text="Copy Output" icon="sap-icon://copy"
+                    enabled="{= !!${configExport>/output} }" press=".onExportCopyOutput" />
+                </Toolbar>
+              </headerToolbar>
+              <VBox width="100%" height="100%" class="packageListVBox">
+                <TextArea width="100%" height="100%" editable="false" value="{configExport>/output}"
+                  placeholder="Select iFlows and click Export Configuration to display the result here."
+                  class="payloadTextArea">
+                  <layoutData><FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" /></layoutData>
+                </TextArea>
+              </VBox>
+            </Panel>
+          </HBox>
+        </VBox>
+
+        <VBox visible="{= ${view>/activeFeature} === 'PAYLOAD_TOOLS' || ${view>/activeFeature} === 'YAML_VALIDATOR' }"
+          busy="{payloadTools>/validating}" busyIndicatorDelay="0">
+          <Panel width="100%" class="sapUiSmallMarginBottom">
+            <VBox class="sapUiSmallMargin">
+              <Title text="{= ${view>/activeFeature} === 'YAML_VALIDATOR' ? 'YAML Validator' : 'Payload Tools' }" level="H3" />
+              <Text
+                text="Convert, format JSON/XML, encode, compare, or generate payloads locally in your browser. YAML formatting and YAML, XML, and JSON syntax validation send the input to this application server only, not to an Integration Suite tenant. Validation does not check schemas (XSD or JSON Schema)."
+                class="sapUiTinyMarginTop" />
+            </VBox>
+          </Panel>
+
+          <ScrollContainer width="100%" horizontal="true" vertical="false"
+            visible="{= ${view>/activeFeature} === 'PAYLOAD_TOOLS' }">
+          <SegmentedButton
+            visible="{= ${view>/activeFeature} === 'PAYLOAD_TOOLS' }"
+            selectedKey="{payloadTools>/tool}"
+            selectionChange=".onPayloadToolChange"
+            class="sapUiSmallMarginBottom">
+            <items>
+              <SegmentedButtonItem key="CONVERT" text="Format Converter" />
+              <SegmentedButtonItem key="JSON_FORMAT" text="JSON Formatter" />
+              <SegmentedButtonItem key="JSON_VALIDATE" text="JSON Validator" />
+              <SegmentedButtonItem key="XML_FORMAT" text="XML Formatter" />
+              <SegmentedButtonItem key="XML_VALIDATE" text="XML Validator" />
+              <SegmentedButtonItem key="ENCODE" text="Encode / Decode" />
+              <SegmentedButtonItem key="TEST_DATA" text="Test Data Generator" />
+              <SegmentedButtonItem key="DIFF" text="Diff Checker" />
+            </items>
+          </SegmentedButton>
+          </ScrollContainer>
+
+          <HBox
+            width="100%"
+            wrap="Wrap"
+            alignItems="End"
+            class="environmentSelectionRow sapUiSmallMarginBottom">
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'CONVERT' }">
+              <Label text="Conversion" />
+              <Select
+                width="100%"
+                selectedKey="{payloadTools>/conversionType}"
+                change=".onPayloadConversionTypeChange">
+                <core:Item key="CSV_TO_XML" text="CSV to XML" />
+                <core:Item key="XML_TO_CSV" text="XML to CSV" />
+                <core:Item key="JSON_TO_XML" text="JSON to XML" />
+                <core:Item key="XML_TO_JSON" text="XML to JSON" />
+              </Select>
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'ENCODE' }">
+              <Label text="Operation" />
+              <Select
+                width="100%"
+                selectedKey="{payloadTools>/encodeOperation}"
+                change=".onPayloadConversionTypeChange">
+                <core:Item key="BASE64_ENCODE" text="Base64 Encode" />
+                <core:Item key="BASE64_DECODE" text="Base64 Decode" />
+                <core:Item key="URL_ENCODE" text="URL Encode" />
+                <core:Item key="URL_DECODE" text="URL Decode" />
+              </Select>
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= (${payloadTools>/tool} === 'CONVERT' &amp;&amp; (${payloadTools>/conversionType} === 'CSV_TO_XML' || ${payloadTools>/conversionType} === 'XML_TO_CSV')) || ${payloadTools>/tool} === 'TEST_DATA' }">
+              <Label text="CSV Delimiter" />
+              <Select width="100%" selectedKey="{payloadTools>/delimiter}">
+                <core:Item key="," text="Comma (,)" />
+                <core:Item key=";" text="Semicolon (;)" />
+                <core:Item key="|" text="Pipe (|)" />
+                <core:Item key="TAB" text="Tab" />
+              </Select>
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'CONVERT' &amp;&amp; (${payloadTools>/conversionType} === 'CSV_TO_XML' || ${payloadTools>/conversionType} === 'JSON_TO_XML') }">
+              <Label text="Root Element Name" />
+              <Input width="100%" value="{payloadTools>/rootName}" />
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'CONVERT' &amp;&amp; (${payloadTools>/conversionType} === 'CSV_TO_XML' || ${payloadTools>/conversionType} === 'JSON_TO_XML') }">
+              <Label text="Record Element Name" />
+              <Input width="100%" value="{payloadTools>/recordName}" />
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'CONVERT' || ${payloadTools>/tool} === 'JSON_FORMAT' || ${payloadTools>/tool} === 'XML_FORMAT' }">
+              <Label text="Indent" />
+              <Select width="100%" selectedKey="{payloadTools>/indent}">
+                <core:Item key="2" text="2 spaces" />
+                <core:Item key="4" text="4 spaces" />
+              </Select>
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'TEST_DATA' }">
+              <Label text="Number of Records" />
+              <StepInput
+                width="100%"
+                min="1"
+                max="1000"
+                step="1"
+                value="{payloadTools>/recordCount}" />
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              alignItems="Start"
+              justifyContent="End"
+              visible="{= ${payloadTools>/tool} === 'CONVERT' &amp;&amp; ${payloadTools>/conversionType} === 'CSV_TO_XML' }">
+              <CheckBox
+                text="First row contains headers"
+                selected="{payloadTools>/firstRowHeaders}" />
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              alignItems="Start"
+              justifyContent="End"
+              visible="{= ${payloadTools>/tool} === 'DIFF' }">
+              <CheckBox
+                text="Ignore whitespace"
+                selected="{payloadTools>/diffIgnoreWhitespace}" />
+            </VBox>
+
+            <VBox
+              class="payloadOptionField"
+              alignItems="Start"
+              justifyContent="End"
+              visible="{= ${payloadTools>/tool} === 'DIFF' }">
+              <CheckBox
+                text="Ignore case"
+                selected="{payloadTools>/diffIgnoreCase}" />
+            </VBox>
+          </HBox>
+
+          <Toolbar class="sapUiSmallMarginBottom">
+            <Button
+              text="{= ${payloadTools>/tool} === 'YAML_VALIDATE' ? 'Validate YAML' : ${payloadTools>/tool} === 'XML_VALIDATE' ? 'Validate XML' : ${payloadTools>/tool} === 'JSON_VALIDATE' ? 'Validate JSON' : ${payloadTools>/tool} === 'CONVERT' ? 'Convert' : ${payloadTools>/tool} === 'JSON_FORMAT' ? 'Format JSON' : ${payloadTools>/tool} === 'XML_FORMAT' ? 'Format XML' : ${payloadTools>/tool} === 'DIFF' ? 'Compare Texts' : ${payloadTools>/tool} === 'ENCODE' ? (${payloadTools>/encodeOperation} === 'BASE64_ENCODE' ? 'Base64 Encode' : ${payloadTools>/encodeOperation} === 'BASE64_DECODE' ? 'Base64 Decode' : ${payloadTools>/encodeOperation} === 'URL_ENCODE' ? 'URL Encode' : 'URL Decode') : 'Generate Test Data' }"
+              type="Emphasized"
+              icon="sap-icon://process"
+              press=".onPayloadRun" />
+            <Button
+              text="Format YAML"
+              icon="sap-icon://text-formatting"
+              tooltip="Format YAML using 2-space indentation."
+              visible="{= ${payloadTools>/tool} === 'YAML_VALIDATE' }"
+              press=".onPayloadFormatYaml" />
+            <Button
+              text="Minify"
+              icon="sap-icon://collapse-group"
+              visible="{= ${payloadTools>/tool} === 'JSON_FORMAT' || ${payloadTools>/tool} === 'XML_FORMAT' }"
+              press=".onPayloadMinify" />
+            <Button
+              text="Load Sample"
+              icon="sap-icon://attachment-text-file"
+              press=".onPayloadLoadSample" />
+            <ToolbarSpacer />
+            <Button
+              text="Use Output as Input"
+              icon="sap-icon://undo"
+              visible="{= ${payloadTools>/tool} !== 'DIFF' &amp;&amp; (${payloadTools>/tool} !== 'YAML_VALIDATE' || ${payloadTools>/yamlFormatted}) &amp;&amp; ${payloadTools>/tool} !== 'XML_VALIDATE' &amp;&amp; ${payloadTools>/tool} !== 'JSON_VALIDATE' }"
+              enabled="{= !!${payloadTools>/output} }"
+              press=".onPayloadUseOutputAsInput" />
+            <Button
+              text="Copy Output"
+              icon="sap-icon://copy"
+              enabled="{= !!${payloadTools>/output} }"
+              press=".onPayloadCopyOutput" />
+            <Button
+              text="Download Output"
+              icon="sap-icon://download"
+              enabled="{= !!${payloadTools>/output} }"
+              press=".onPayloadDownloadOutput" />
+            <Button
+              text="Clear"
+              icon="sap-icon://clear-all"
+              press=".onPayloadClear" />
+          </Toolbar>
+
+          <MessageStrip
+            text="{payloadTools>/statusText}"
+            type="{payloadTools>/statusState}"
+            showIcon="true"
+            visible="{= !!${payloadTools>/statusText} }"
+            class="sapUiSmallMarginBottom" />
+
+          <Panel
+            headerText="Diff Results"
+            class="sapUiSmallMarginBottom"
+            visible="{= ${payloadTools>/tool} === 'DIFF' }">
+            <VBox class="sapUiSmallMargin">
+              <HBox wrap="Wrap" class="runtimeSummaryRow sapUiSmallMarginBottom">
+                <ObjectStatus
+                  text="{= ${payloadTools>/diffSummary/added} + ' Added' }"
+                  state="Success" />
+                <ObjectStatus
+                  text="{= ${payloadTools>/diffSummary/removed} + ' Removed' }"
+                  state="Error" />
+                <ObjectStatus
+                  text="{= ${payloadTools>/diffSummary/unchanged} + ' Unchanged' }"
+                  state="Information" />
+              </HBox>
+
+              <Text
+                text="Enter the original and changed text below, then press Compare Texts to see a side-by-side comparison."
+                visible="{= !${payloadTools>/diffHtml} }" />
+
+              <HBox
+                width="100%"
+                class="payloadDiffHeaderRow"
+                visible="{= !!${payloadTools>/diffHtml} }">
+                <Label text="Original" class="payloadDiffHeaderLabel" />
+                <Label text="Changed" class="payloadDiffHeaderLabel" />
+              </HBox>
+
+              <ScrollContainer
+                width="100%"
+                height="26rem"
+                vertical="true"
+                horizontal="false"
+                visible="{= !!${payloadTools>/diffHtml} }"
+                class="payloadDiffScroll">
+                <core:HTML content="{payloadTools>/diffHtml}" />
+              </ScrollContainer>
+            </VBox>
+          </Panel>
+
+          <HBox width="100%" wrap="Wrap" class="runtimeArtifactPairRow">
+            <Panel
+              headerText="{= ${payloadTools>/tool} === 'DIFF' ? 'Original Text' : 'Input Payload' }"
+              class="runtimeArtifactPairPanel">
+              <layoutData>
+                <FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" />
+              </layoutData>
+              <VBox class="sapUiSmallMargin">
+                <TextArea
+                  width="100%"
+                  rows="18"
+                  growing="false"
+                  valueLiveUpdate="true"
+                  value="{payloadTools>/input}"
+                  placeholder="{= ${payloadTools>/tool} === 'DIFF' ? 'Paste the original text here...' : 'Paste your source payload here, or use Load Sample...' }"
+                  class="payloadTextArea" />
+              </VBox>
+            </Panel>
+
+            <Panel
+              headerText="{= ${payloadTools>/tool} === 'DIFF' ? 'Changed Text' : 'Output' }"
+              class="runtimeArtifactPairPanel">
+              <layoutData>
+                <FlexItemData growFactor="1" shrinkFactor="1" baseSize="0" />
+              </layoutData>
+              <VBox class="sapUiSmallMargin">
+                <TextArea
+                  width="100%"
+                  rows="18"
+                  growing="false"
+                  valueLiveUpdate="true"
+                  visible="{= ${payloadTools>/tool} === 'DIFF' }"
+                  value="{payloadTools>/diffChanged}"
+                  placeholder="Paste the changed text here..."
+                  class="payloadTextArea" />
+                <TextArea
+                  width="100%"
+                  rows="18"
+                  growing="false"
+                  editable="false"
+                  visible="{= ${payloadTools>/tool} !== 'DIFF' }"
+                  value="{payloadTools>/output}"
+                  placeholder="The result will appear here..."
+                  class="payloadTextArea" />
+              </VBox>
+            </Panel>
+          </HBox>
         </VBox>
 
       </VBox>

@@ -1,5 +1,6 @@
 const { executeHttpRequest } = require("@sap-cloud-sdk/http-client");
 const { validateEnvironment } = require("./environment-config");
+const { extractODataResults } = require("./odata-response-utils");
 
 /**
  * This client is responsible only for calling SAP Integration Suite APIs.
@@ -14,7 +15,7 @@ class IntegrationSuiteClient {
   }
 
   async getIntegrationPackages() {
-    return this._getAllPages("/IntegrationPackages");
+    return this._getAllPages("/IntegrationPackages", {}, { strict: true });
   }
 
   async getDesignTimeArtifactsForPackage(packageId) {
@@ -28,7 +29,7 @@ class IntegrationSuiteClient {
     const packageKey = encodeURIComponent(escapeODataString(packageId));
     const url = `/IntegrationPackages('${packageKey}')/IntegrationDesigntimeArtifacts`;
 
-    return this._getAllPages(url);
+    return this._getAllPages(url, {}, { strict: true });
   }
 
   async getDeploymentDesignTimeArtifactsForPackage(packageId) {
@@ -123,14 +124,15 @@ class IntegrationSuiteClient {
       `/IntegrationDesigntimeArtifacts(${artifactKey})/Configurations`,
       {
         "$format": "json"
-      }
+      },
+      { strict: true }
     );
   }
 
   async getValueMappingArtifacts() {
     return this._getAllPages("/ValueMappingDesigntimeArtifacts", {
       "$format": "json"
-    });
+    }, { strict: true });
   }
 
   async getValueMappingSchemas(artifactId, version) {
@@ -142,27 +144,8 @@ class IntegrationSuiteClient {
       `/ValueMappingDesigntimeArtifacts(${artifactKey})/ValMapSchema`,
       {
         "$format": "json"
-      }
-    );
-  }
-
-  async getValueMappingEntries(artifactId, version, schema) {
-    const artifactKey =
-      `Id='${escapeODataString(artifactId)}',` +
-      `Version='${escapeODataString(version || "active")}'`;
-
-    const schemaKey =
-      `SrcAgency='${escapeODataString(schema.SrcAgency)}',` +
-      `SrcId='${escapeODataString(schema.SrcId)}',` +
-      `TgtAgency='${escapeODataString(schema.TgtAgency)}',` +
-      `TgtId='${escapeODataString(schema.TgtId)}'`;
-
-    return this._getAllPages(
-      `/ValueMappingDesigntimeArtifacts(${artifactKey})/` +
-      `ValMapSchema(${schemaKey})/ValMaps`,
-      {
-        "$format": "json"
-      }
+      },
+      { strict: true }
     );
   }
 
@@ -198,15 +181,15 @@ class IntegrationSuiteClient {
       `TgtAgency='${escapeODataString(schema.TgtAgency)}',` +
       `TgtId='${escapeODataString(schema.TgtId)}'`;
 
-    const response = await this._get(
+    return this._getAllPages(
       `/ValueMappingDesigntimeArtifacts(${artifactKey})/` +
       `ValMapSchema(${schemaKey})/ValMaps`,
       {
         "$format": "json"
-      }
+      },
+      { strict: true }
     );
 
-    return extractODataResults(response.data);
   }
 
   async getValueMappingArtifactById(artifactId) {
@@ -235,14 +218,14 @@ class IntegrationSuiteClient {
     }) || null;
   }
 
-  async _getAllPages(url, params = {}) {
+  async _getAllPages(url, params = {}, options = {}) {
     const results = [];
     let currentUrl = url;
     let currentParams = params;
 
     while (currentUrl) {
       const response = await this._get(currentUrl, currentParams);
-      const pageItems = extractODataResults(response.data);
+      const pageItems = extractODataResults(response.data, options);
 
       results.push(...pageItems);
 
@@ -297,36 +280,6 @@ function getValueMappingArtifactVersion(artifact, fallbackVersion = "active") {
     fallbackVersion
   );
 }
-/**
- * Handles common OData response structures:
- * OData V2: { d: { results: [...] } }
- * OData V4: { value: [...] }
- * Direct array: [...]
- */
-function extractODataResults(data) {
-  if (!data) {
-    return [];
-  }
-
-  if (Array.isArray(data)) {
-    return data;
-  }
-
-  if (Array.isArray(data.value)) {
-    return data.value;
-  }
-
-  if (data.d && Array.isArray(data.d.results)) {
-    return data.d.results;
-  }
-
-  if (data.d && !Array.isArray(data.d.results)) {
-    return [data.d];
-  }
-
-  return [];
-}
-
 function extractODataEntity(data) {
   if (!data || typeof data !== "object") {
     return null;
