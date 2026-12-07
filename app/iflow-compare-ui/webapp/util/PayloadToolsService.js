@@ -1332,6 +1332,100 @@ sap.ui.define([], function () {
   }
 
   // ---------------------------------------------------------------------
+  // Epoch time conversion
+  // ---------------------------------------------------------------------
+
+  function epochUnitMultiplier(unit) {
+    if (unit === "SECONDS") {
+      return 1000;
+    }
+    if (unit === "MILLISECONDS") {
+      return 1;
+    }
+    throw new Error("Select seconds or milliseconds.");
+  }
+
+  function epochToDate(input, unit, timeZone) {
+    var multiplier = epochUnitMultiplier(unit);
+    var text = typeof input === "string" ? input.trim() : "";
+    var pattern = multiplier === 1000 ? /^[+-]?\d+(?:\.\d{1,3})?$/ : /^[+-]?\d+$/;
+    if (!pattern.test(text)) {
+      throw new Error("Enter an epoch number: whole milliseconds or seconds with up to 3 decimal places.");
+    }
+    var parts = text.split(".");
+    var milliseconds = multiplier === 1000
+      ? (Math.abs(Number(parts[0])) * 1000 + Number((parts[1] || "").padEnd(3, "0"))) *
+        (text.charAt(0) === "-" ? -1 : 1)
+      : Number(text);
+    if (!Number.isSafeInteger(milliseconds) || Math.abs(milliseconds) > 8640000000000000) {
+      throw new Error("Epoch time is outside the supported date range.");
+    }
+    var date = new Date(milliseconds);
+    var zone = timeZone === undefined ? "UTC" : timeZone;
+    if (zone === "LOCAL") {
+      zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    }
+    if (typeof zone !== "string" || !zone.trim()) {
+      throw new Error("Enter an IANA timezone, for example America/Los_Angeles or Asia/Kolkata.");
+    }
+    zone = zone.trim();
+    if (zone === "UTC") {
+      return date.toISOString();
+    }
+    var formatter;
+    try {
+      formatter = new Intl.DateTimeFormat("en-US-u-ca-iso8601-nu-latn", {
+        timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", era: "short",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+        hourCycle: "h23", timeZoneName: "longOffset"
+      });
+    } catch (error) {
+      if (error.name !== "RangeError") {
+        throw error;
+      }
+      throw new Error("Invalid timezone. Enter an IANA timezone, for example America/Los_Angeles or Asia/Kolkata.");
+    }
+    var fields = {};
+    formatter.formatToParts(date).forEach(function (part) {
+      fields[part.type] = part.value;
+    });
+    var year = fields.era === "BC" ? 1 - Number(fields.year) : Number(fields.year);
+    var yearText = year >= 0 && year <= 9999 ? String(year).padStart(4, "0") :
+      (year < 0 ? "-" : "+") + String(Math.abs(year)).padStart(6, "0");
+    var offset = fields.timeZoneName === "GMT" ? "Z" : fields.timeZoneName.replace(/^GMT/, "");
+    return yearText + "-" + fields.month + "-" + fields.day + "T" +
+      fields.hour + ":" + fields.minute + ":" + fields.second + "." + fields.fractionalSecond + offset;
+  }
+
+  function dateToEpoch(input, unit) {
+    var multiplier = epochUnitMultiplier(unit);
+    var text = typeof input === "string" ? input.trim() : "";
+    var match = /^(\d{4}|[+-]\d{6})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-](\d{2}):(\d{2}))$/.exec(text);
+    if (!match) {
+      throw new Error("Enter an ISO 8601 date with timezone, e.g. 2024-01-01T00:00:00Z or 2024-01-01T05:30:00+05:30.");
+    }
+    var year = Number(match[1]);
+    var month = Number(match[2]);
+    var day = Number(match[3]);
+    var leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    var days = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    var milliseconds = Date.parse(text);
+    if (month < 1 || month > 12 || day < 1 || day > days[month - 1] ||
+        Number(match[4]) > 23 || Number(match[5]) > 59 || Number(match[6]) > 59 ||
+        Number(match[9] || 0) > 23 || Number(match[10] || 0) > 59 ||
+        !Number.isFinite(milliseconds)) {
+      throw new Error("Enter a valid calendar date, time, and timezone offset.");
+    }
+    if (multiplier === 1) {
+      return String(milliseconds);
+    }
+    var absolute = Math.abs(milliseconds);
+    var fraction = String(absolute % 1000).padStart(3, "0").replace(/0+$/, "");
+    return (milliseconds < 0 ? "-" : "") + Math.trunc(absolute / 1000) +
+      (fraction ? "." + fraction : "");
+  }
+
+  // ---------------------------------------------------------------------
   // Text diff (line-based LCS)
   // ---------------------------------------------------------------------
 
@@ -1621,6 +1715,8 @@ sap.ui.define([], function () {
     base64Encode: base64Encode,
     base64Decode: base64Decode,
     urlEncode: urlEncode,
-    urlDecode: urlDecode
+    urlDecode: urlDecode,
+    epochToDate: epochToDate,
+    dateToEpoch: dateToEpoch
   };
 });
