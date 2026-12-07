@@ -187,6 +187,8 @@ sap.ui.define([
         matchIn: "BOTH",
         keyword: "",
         busy: false,
+        progress: { phase: "catalog", packagesTotal: 0, packagesListed: 0,
+          artifactsTotal: 0, artifactsProcessed: 0, matchesFound: 0, errorCount: 0 },
         searched: false,
         resultFilter: "",
         results: [],
@@ -236,6 +238,10 @@ sap.ui.define([
         diffHtml: "",
         diffSummary: { added: 0, removed: 0, unchanged: 0 },
         encodeOperation: "BASE64_ENCODE",
+        epochDirection: "EPOCH_TO_DATE",
+        epochUnit: "SECONDS",
+        epochTimeZone: "UTC",
+        epochCustomTimeZone: "",
         statusText: "",
         statusState: "Information"
       }), "payloadTools");
@@ -361,6 +367,57 @@ sap.ui.define([
       return response.json();
     },
 
+    _requestTenantSearch: async function (body, signal, onProgress) {
+      const response = await fetch("/api/tenant-search/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal
+      });
+      if (!response.ok) {
+        throw new Error(`Tenant search request failed (${response.status}).`);
+      }
+      if (!(response.headers.get("content-type") || "").includes("application/x-ndjson") || !response.body) {
+        throw new Error("Tenant search returned an invalid progress stream.");
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let result;
+      try {
+        while (true) {
+          const chunk = await reader.read();
+          buffer += decoder.decode(chunk.value, { stream: !chunk.done });
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) {
+              continue;
+            }
+            const event = JSON.parse(line);
+            if (event.type === "progress") {
+              onProgress(event.progress);
+            } else if (event.type === "result") {
+              result = event.result;
+            } else if (event.type === "error") {
+              throw new Error(event.message || "Tenant search failed.");
+            } else {
+              throw new Error("Tenant search returned an invalid progress event.");
+            }
+          }
+          if (chunk.done) {
+            break;
+          }
+        }
+        if (buffer.trim() || !result) {
+          throw new Error("Tenant search ended before a complete result was received.");
+        }
+        return result;
+      } finally {
+        reader.releaseLock();
+      }
+    },
+
     onTenantSearchEnvironmentChange: async function () {
       const model = this.getView().getModel("tenantSearch");
       const environment = model.getProperty("/environment");
@@ -393,6 +450,10 @@ sap.ui.define([
 
     onTenantSearchCriteriaChange: function () {
       ++this._tenantSearchRequest;
+      if (this._tenantSearchAbort) {
+        this._tenantSearchAbort.abort();
+        this._tenantSearchAbort = null;
+      }
       const model = this.getView().getModel("tenantSearch");
       model.setProperty("/results", []);
       model.setProperty("/parameters", []);
@@ -402,6 +463,8 @@ sap.ui.define([
       model.setProperty("/searched", false);
       model.setProperty("/statusText", "");
       model.setProperty("/busy", false);
+      model.setProperty("/progress", { phase: "catalog", packagesTotal: 0, packagesListed: 0,
+        artifactsTotal: 0, artifactsProcessed: 0, matchesFound: 0, errorCount: 0 });
     },
 
     onTenantSearch: async function () {
@@ -411,20 +474,28 @@ sap.ui.define([
         return;
       }
       this.onTenantSearchCriteriaChange();
-      if (!data.environment || !data.keyword.trim() || (data.scope === "PACKAGE" && !data.packageId)) {
-        model.setProperty("/statusText", "Select an environment, enter a keyword, and choose a package for package scope.");
+      if (!data.environment || !data.keyword.split(",").some((term) => term.trim()) || (data.scope === "PACKAGE" && !data.packageId)) {
+        model.setProperty("/statusText", "Select an environment, enter at least one keyword, and choose a package for package scope.");
         model.setProperty("/statusState", "Warning");
         return;
       }
       const keyword = data.keyword.trim();
       const request = ++this._tenantSearchRequest;
+      const abort = new AbortController();
+      this._tenantSearchAbort = abort;
       model.setProperty("/busy", true);
+      model.setProperty("/progress", { phase: "catalog", packagesTotal: 0, packagesListed: 0,
+        artifactsTotal: 0, artifactsProcessed: 0, matchesFound: 0, errorCount: 0 });
       model.setProperty("/resultFilter", "");
       try {
-        const result = await this._requestFeatureJson("/api/tenant-search", {
+        const result = await this._requestTenantSearch({
           environment: data.environment, scope: data.scope,
           packageId: data.scope === "PACKAGE" ? data.packageId : undefined,
           searchIn: data.searchIn, matchIn: data.matchIn, keyword
+        }, abort.signal, (progress) => {
+          if (request === this._tenantSearchRequest) {
+            model.setProperty("/progress", progress);
+          }
         });
         if (request !== this._tenantSearchRequest) {
           return;
@@ -447,6 +518,7 @@ sap.ui.define([
           (result.complete ? "" : ` ${summary.errorCount} scan error(s); see details below. Results may be missing.`));
         model.setProperty("/statusState", result.complete ? "Success" : "Warning");
       } catch (error) {
+        abort.abort();
         if (request === this._tenantSearchRequest) {
           model.setProperty("/statusText", error.message);
           model.setProperty("/statusState", "Error");
@@ -454,7 +526,15 @@ sap.ui.define([
       } finally {
         if (request === this._tenantSearchRequest) {
           model.setProperty("/busy", false);
+          this._tenantSearchAbort = null;
         }
+      }
+    },
+
+    onExit: function () {
+      if (this._tenantSearchAbort) {
+        this._tenantSearchAbort.abort();
+        this._tenantSearchAbort = null;
       }
     },
 
@@ -477,19 +557,19 @@ sap.ui.define([
 
     _highlightTenantSearchMatch: function (value, keyword) {
       const text = String(value);
-      if (!keyword) {
+      const terms = [...new Set((keyword || "").split(",").map((term) => term.trim().toLowerCase()).filter(Boolean))]
+        .sort((left, right) => right.length - left.length);
+      if (!terms.length) {
         return this._escapePayloadHtml(text);
       }
-      const query = keyword.toLowerCase();
-      const lower = text.toLowerCase();
+      const pattern = new RegExp(terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
       let html = "";
       let position = 0;
-      let index = lower.indexOf(query);
-      while (index >= 0) {
-        html += this._escapePayloadHtml(text.slice(position, index)) +
-          "<strong>" + this._escapePayloadHtml(text.slice(index, index + keyword.length)) + "</strong>";
-        position = index + keyword.length;
-        index = lower.indexOf(query, position);
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        html += this._escapePayloadHtml(text.slice(position, match.index)) +
+          "<strong>" + this._escapePayloadHtml(match[0]) + "</strong>";
+        position = match.index + match[0].length;
       }
       return html + this._escapePayloadHtml(text.slice(position));
     },
@@ -779,6 +859,17 @@ sap.ui.define([
               this._setPayloadStatus("Select a conversion type first.", "Warning");
               return;
           }
+        } else if (data.tool === "EPOCH") {
+          if (data.epochDirection === "EPOCH_TO_DATE") {
+            const timeZone = data.epochTimeZone === "CUSTOM" ? data.epochCustomTimeZone.trim() : data.epochTimeZone;
+            output = PayloadToolsService.epochToDate(input, data.epochUnit, timeZone);
+            message = "Epoch time converted using " + (timeZone === "LOCAL" ? "browser-local time" : timeZone) + ".";
+          } else if (data.epochDirection === "DATE_TO_EPOCH") {
+            output = PayloadToolsService.dateToEpoch(input, data.epochUnit);
+            message = "Date converted to epoch " + data.epochUnit.toLowerCase() + ".";
+          } else {
+            throw new Error("Select an epoch conversion direction.");
+          }
         } else if (data.tool === "JSON_FORMAT") {
           output = PayloadToolsService.formatJson(input, indent);
           message = "JSON formatted.";
@@ -940,6 +1031,9 @@ sap.ui.define([
         }
       } else if (data.tool === "YAML_VALIDATE") {
         sample = "package: Orders\nartifacts:\n  - id: OrderFlow\n    parameters:\n      endpoint: https://example.com/orders\n      retries: 3\n";
+      } else if (data.tool === "EPOCH") {
+        sample = data.epochDirection === "DATE_TO_EPOCH" ? "2024-01-01T00:00:00Z" :
+          data.epochUnit === "MILLISECONDS" ? "1704067200000" : "1704067200";
       } else if (data.tool === "JSON_FORMAT" || data.tool === "JSON_VALIDATE") {
         sample = messyJsonSample;
       } else if (data.tool === "XML_FORMAT" || data.tool === "XML_VALIDATE") {
@@ -1055,7 +1149,7 @@ sap.ui.define([
       } else if (tool === "DIFF") {
         extension = "diff";
         mimeType = "text/plain";
-      } else if (tool === "ENCODE") {
+      } else if (tool === "ENCODE" || tool === "EPOCH") {
         extension = "txt";
         mimeType = "text/plain";
       } else {

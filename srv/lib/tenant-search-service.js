@@ -9,20 +9,43 @@ const { mapWithConcurrency } = require("./async-utils");
 
 const SCAN_CONCURRENCY = 4;
 
-async function searchTenantConfiguration(request = {}) {
+async function searchTenantConfiguration(request = {}, options = {}) {
   const { environment, scope, packageId, searchIn, matchIn, keyword } = request;
+  const keywords = typeof keyword === "string"
+    ? [...new Set(keyword.split(",").map((term) => term.trim().toLowerCase()).filter(Boolean))]
+    : [];
   validateEnvironment(environment);
   if (!["TENANT", "PACKAGE"].includes(scope) ||
       !["BOTH", "PARAMETERS", "VALUE_MAPPINGS"].includes(searchIn) ||
       !["BOTH", "KEY", "VALUE"].includes(matchIn) ||
-      typeof keyword !== "string" || !keyword.trim() ||
+      !keywords.length ||
       (scope === "PACKAGE" && (typeof packageId !== "string" || !packageId.trim())) ||
       (scope === "TENANT" && packageId !== undefined && packageId !== "")) {
     throw Object.assign(new Error("Select a valid scope, search content, match field, and non-empty keyword. Package scope requires one package."), {
       statusCode: 400, code: "INVALID_TENANT_SEARCH"
     });
   }
+  const progress = { phase: "catalog", packagesTotal: 0, packagesListed: 0,
+    artifactsTotal: 0, artifactsProcessed: 0, matchesFound: 0, errorCount: 0 };
+  function checkAborted() {
+    if (options.signal?.aborted) {
+      const error = new Error("Tenant search was cancelled.");
+      error.name = "AbortError";
+      throw error;
+    }
+  }
+  function report(phase) {
+    checkAborted();
+    if (phase) {
+      progress.phase = phase;
+    }
+    if (options.onProgress) {
+      options.onProgress({ ...progress });
+    }
+  }
+  report();
   const catalog = await getCatalog(environment);
+  checkAborted();
   const packages = scope === "PACKAGE"
     ? catalog.packages.filter((pkg) => pkg.packageId === packageId)
     : catalog.packages;
@@ -35,7 +58,7 @@ async function searchTenantConfiguration(request = {}) {
   const client = new IntegrationSuiteClient(environment);
   const errors = [];
   const tasks = [];
-  const query = keyword.trim().toLowerCase();
+  progress.packagesTotal = packages.length;
 
   function recordError(stage, pkg, artifactId, error) {
     const failure = {
@@ -45,11 +68,12 @@ async function searchTenantConfiguration(request = {}) {
     };
     console.error("[TenantSearchService] Scan failed", { environment, ...failure });
     errors.push(failure);
+    progress.errorCount = errors.length;
   }
 
   function matchingRow(kind, pkg, artifact, key, value, schema) {
-    const keyMatches = matchIn !== "VALUE" && key.toLowerCase().includes(query);
-    const valueMatches = matchIn !== "KEY" && value.toLowerCase().includes(query);
+    const keyMatches = matchIn !== "VALUE" && keywords.some((term) => key.toLowerCase().includes(term));
+    const valueMatches = matchIn !== "KEY" && keywords.some((term) => value.toLowerCase().includes(term));
     if (!keyMatches && !valueMatches) {
       return null;
     }
@@ -63,21 +87,31 @@ async function searchTenantConfiguration(request = {}) {
   }
 
   if (searchIn !== "VALUE_MAPPINGS") {
+    report("packages");
     const collections = await mapWithConcurrency(packages, SCAN_CONCURRENCY, async (pkg) => {
+      checkAborted();
+      let artifacts;
       try {
         const collection = await getPackageArtifacts(environment, pkg.packageId);
-        return collection.iflows.map((artifact) => ({ kind: "PARAMETER", pkg, artifact }));
+        checkAborted();
+        artifacts = collection.iflows.map((artifact) => ({ kind: "PARAMETER", pkg, artifact }));
       } catch (error) {
+        checkAborted();
         recordError("package iFlow catalog", pkg, "", error);
-        return [];
+        artifacts = [];
       }
+      progress.packagesListed++;
+      report();
+      return artifacts;
     });
     tasks.push(...collections.flat());
   }
 
   if (searchIn !== "PARAMETERS") {
+    report("mappings");
     try {
       const artifacts = await client.getValueMappingArtifacts();
+      checkAborted();
       const groups = new Map();
       for (const raw of artifacts) {
         const artifact = normalizeValueMappingArtifact(raw);
@@ -108,17 +142,22 @@ async function searchTenantConfiguration(request = {}) {
         }
       }
     } catch (error) {
+      checkAborted();
       recordError("Value Mapping catalog", null, "", error);
     }
   }
 
+  progress.artifactsTotal = tasks.length;
+  report("artifacts");
   const scanned = await mapWithConcurrency(tasks, SCAN_CONCURRENCY, async ({ kind, pkg, artifact }) => {
+    checkAborted();
     const rows = [];
     const version = artifact.version || "active";
     let complete = true;
     if (kind === "PARAMETER") {
       try {
         const configurations = await client.getExternalizedParameters(artifact.artifactId, version);
+        checkAborted();
         const parameters = normalizeExternalizedParameters(configurations, artifact.artifactId);
         for (const parameter of parameters) {
           const row = matchingRow(kind, pkg, artifact, parameter.key, parameter.value);
@@ -127,30 +166,39 @@ async function searchTenantConfiguration(request = {}) {
           }
         }
       } catch (error) {
+        checkAborted();
         complete = false;
         recordError("iFlow parameters", pkg, artifact.artifactId, error);
       }
     } else {
       try {
         const schemas = await client.getValueMappingSchemas(artifact.artifactId, version);
+        checkAborted();
         for (const schema of schemas) {
+          checkAborted();
           try {
             const entries = await client.getValueMappingEntries(artifact.artifactId, version, schema);
+            checkAborted();
             const schemaName = `${schema.SrcAgency}/${schema.SrcId} -> ${schema.TgtAgency}/${schema.TgtId}`;
             const matches = entries.map((entry) => matchingRow(kind, pkg, artifact,
               String(getEntryValue(entry, SOURCE_VALUE_FIELDS) ?? ""),
               String(getEntryValue(entry, TARGET_VALUE_FIELDS) ?? ""), schemaName)).filter(Boolean);
             rows.push(...matches);
           } catch (error) {
+            checkAborted();
             complete = false;
             recordError("Value Mapping entries", pkg, artifact.artifactId, error);
           }
         }
       } catch (error) {
+        checkAborted();
         complete = false;
         recordError("Value Mapping schemas", pkg, artifact.artifactId, error);
       }
     }
+    progress.artifactsProcessed++;
+    progress.matchesFound += rows.length;
+    report();
     return { kind, complete, rows };
   });
   const results = scanned.flatMap((item) => item.rows).sort((left, right) =>

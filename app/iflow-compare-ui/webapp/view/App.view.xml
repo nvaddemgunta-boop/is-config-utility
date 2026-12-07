@@ -1386,12 +1386,11 @@
           </Panel>
         </VBox>
 
-        <VBox visible="{= ${view>/activeFeature} === 'TENANT_SEARCH' }"
-          busy="{tenantSearch>/busy}" busyIndicatorDelay="0">
+        <VBox visible="{= ${view>/activeFeature} === 'TENANT_SEARCH' }">
           <Panel width="100%" class="sapUiSmallMarginBottom">
             <VBox class="sapUiSmallMargin">
               <Title text="Tenant Configuration Search" level="H3" />
-              <Text text="Search externalized iFlow parameters and Value Mapping entries in one environment. Matches use a case-insensitive, literal substring. Whole-tenant scans may take several minutes." />
+              <Text text="Search externalized iFlow parameters and Value Mapping entries in one environment. Separate keywords with commas to match any keyword (OR). Each keyword is a case-insensitive, literal substring. Whole-tenant scans may take several minutes." />
             </VBox>
           </Panel>
           <MessageStrip type="Information" showIcon="true" class="sapUiSmallMarginBottom"
@@ -1443,14 +1442,34 @@
               </Select>
             </VBox>
             <VBox class="environmentSelectionField">
-              <Label text="Keyword" />
+              <Label text="Keywords (comma-separated)" />
               <Input width="100%" value="{tenantSearch>/keyword}" valueLiveUpdate="true"
-                placeholder="Enter a literal keyword" liveChange=".onTenantSearchCriteriaChange"
+                placeholder="e.g. Credential, endpoint, timeout" liveChange=".onTenantSearchCriteriaChange"
                 submit=".onTenantSearch" />
             </VBox>
             <Button text="Search" icon="sap-icon://search" type="Emphasized" press=".onTenantSearch"
-              enabled="{= !!${tenantSearch>/environment} &amp;&amp; !!${tenantSearch>/keyword} &amp;&amp; !${tenantSearch>/packagesLoading} }" />
+              enabled="{= !!${tenantSearch>/environment} &amp;&amp; !!${tenantSearch>/keyword} &amp;&amp; !${tenantSearch>/packagesLoading} &amp;&amp; !${tenantSearch>/busy} }" />
           </HBox>
+          <Panel headerText="Search in Progress" visible="{tenantSearch>/busy}"
+            class="sapUiSmallMarginBottom tenantSearchProgress">
+            <VBox class="sapUiSmallMargin">
+              <ObjectStatus state="Information" icon="sap-icon://synchronize"
+                text="{= ${tenantSearch>/progress/phase} === 'catalog' ? 'Loading the package catalog...' : ${tenantSearch>/progress/phase} === 'packages' ? 'Discovering iFlows in packages...' : ${tenantSearch>/progress/phase} === 'mappings' ? 'Discovering Value Mappings...' : 'Scanning configuration and mapping entries...' }" />
+              <Text visible="{= ${tenantSearch>/searchIn} !== 'VALUE_MAPPINGS' &amp;&amp; ${tenantSearch>/progress/phase} !== 'catalog' }"
+                text="{= 'Package catalogs checked: ' + ${tenantSearch>/progress/packagesListed} + ' / ' + ${tenantSearch>/progress/packagesTotal} }"
+                class="sapUiTinyMarginTop" />
+              <ProgressIndicator visible="{= ${tenantSearch>/progress/phase} === 'artifacts' &amp;&amp; ${tenantSearch>/progress/artifactsTotal} > 0 }"
+                percentValue="{= ${tenantSearch>/progress/artifactsTotal} > 0 ? 100 * ${tenantSearch>/progress/artifactsProcessed} / ${tenantSearch>/progress/artifactsTotal} : 0 }"
+                displayValue="{= ${tenantSearch>/progress/artifactsProcessed} + ' / ' + ${tenantSearch>/progress/artifactsTotal} + ' artifacts processed' }"
+                state="Information" class="sapUiSmallMarginTop" />
+              <HBox wrap="Wrap" class="runtimeSummaryRow sapUiTinyMarginTop">
+                <ObjectStatus state="Information" text="{= ${tenantSearch>/progress/matchesFound} + ' matches found' }" />
+                <ObjectStatus state="Warning" visible="{= ${tenantSearch>/progress/errorCount} > 0 }"
+                  text="{= ${tenantSearch>/progress/errorCount} + ' scan errors so far' }" />
+              </HBox>
+              <Text text="Processed counts include failed reads. Changing the search criteria stops this scan; in-flight requests may finish." class="sapUiTinyMarginTop" />
+            </VBox>
+          </Panel>
           <MessageStrip text="{tenantSearch>/statusText}" type="{tenantSearch>/statusState}"
             visible="{= !!${tenantSearch>/statusText} }" showIcon="true" class="sapUiSmallMarginBottom" />
           <Panel headerText="Scan Errors - Results May Be Incomplete" expandable="true" expanded="false"
@@ -1647,17 +1666,58 @@
               <SegmentedButtonItem key="XML_FORMAT" text="XML Formatter" />
               <SegmentedButtonItem key="XML_VALIDATE" text="XML Validator" />
               <SegmentedButtonItem key="ENCODE" text="Encode / Decode" />
+              <SegmentedButtonItem key="EPOCH" text="Epoch Time Converter" />
               <SegmentedButtonItem key="TEST_DATA" text="Test Data Generator" />
               <SegmentedButtonItem key="DIFF" text="Diff Checker" />
             </items>
           </SegmentedButton>
           </ScrollContainer>
 
+          <MessageStrip type="Information" showIcon="true"
+            visible="{= ${payloadTools>/tool} === 'EPOCH' }"
+            text="Choose seconds or milliseconds and an output timezone for Epoch to Date. Regional zones follow daylight saving time automatically; Local uses your browser timezone. Date to Epoch still requires ISO 8601 input with Z or an explicit offset (for example 2024-01-01T05:30:00+05:30). Conversion stays in your browser."
+            class="sapUiSmallMarginBottom" />
+
           <HBox
             width="100%"
             wrap="Wrap"
             alignItems="End"
             class="environmentSelectionRow sapUiSmallMarginBottom">
+
+            <VBox class="payloadOptionField" visible="{= ${payloadTools>/tool} === 'EPOCH' }">
+              <Label text="Direction" />
+              <Select width="100%" selectedKey="{payloadTools>/epochDirection}" change=".onPayloadConversionTypeChange">
+                <core:Item key="EPOCH_TO_DATE" text="Epoch to Date" />
+                <core:Item key="DATE_TO_EPOCH" text="Date to Epoch" />
+              </Select>
+            </VBox>
+            <VBox class="payloadOptionField" visible="{= ${payloadTools>/tool} === 'EPOCH' }">
+              <Label text="Epoch Unit" />
+              <Select width="100%" selectedKey="{payloadTools>/epochUnit}" change=".onPayloadConversionTypeChange">
+                <core:Item key="SECONDS" text="Seconds" />
+                <core:Item key="MILLISECONDS" text="Milliseconds" />
+              </Select>
+            </VBox>
+            <VBox class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'EPOCH' &amp;&amp; ${payloadTools>/epochDirection} === 'EPOCH_TO_DATE' }">
+              <Label text="Output Timezone" />
+              <Select width="100%" selectedKey="{payloadTools>/epochTimeZone}" change=".onPayloadConversionTypeChange">
+                <core:Item key="LOCAL" text="Local (Browser Timezone)" />
+                <core:Item key="UTC" text="UTC" />
+                <core:Item key="America/Los_Angeles" text="US Pacific (PST / PDT)" />
+                <core:Item key="America/Denver" text="US Mountain (MST / MDT)" />
+                <core:Item key="America/Chicago" text="US Central (CST / CDT)" />
+                <core:Item key="America/New_York" text="US Eastern (EST / EDT)" />
+                <core:Item key="Asia/Kolkata" text="India (IST)" />
+                <core:Item key="CUSTOM" text="Custom IANA Timezone" />
+              </Select>
+            </VBox>
+            <VBox class="payloadOptionField"
+              visible="{= ${payloadTools>/tool} === 'EPOCH' &amp;&amp; ${payloadTools>/epochDirection} === 'EPOCH_TO_DATE' &amp;&amp; ${payloadTools>/epochTimeZone} === 'CUSTOM' }">
+              <Label text="IANA Timezone" />
+              <Input width="100%" value="{payloadTools>/epochCustomTimeZone}" valueLiveUpdate="true"
+                placeholder="e.g. Europe/London or Asia/Tokyo" liveChange=".onPayloadConversionTypeChange" />
+            </VBox>
 
             <VBox
               class="payloadOptionField"
@@ -1770,7 +1830,7 @@
 
           <Toolbar class="sapUiSmallMarginBottom">
             <Button
-              text="{= ${payloadTools>/tool} === 'YAML_VALIDATE' ? 'Validate YAML' : ${payloadTools>/tool} === 'XML_VALIDATE' ? 'Validate XML' : ${payloadTools>/tool} === 'JSON_VALIDATE' ? 'Validate JSON' : ${payloadTools>/tool} === 'CONVERT' ? 'Convert' : ${payloadTools>/tool} === 'JSON_FORMAT' ? 'Format JSON' : ${payloadTools>/tool} === 'XML_FORMAT' ? 'Format XML' : ${payloadTools>/tool} === 'DIFF' ? 'Compare Texts' : ${payloadTools>/tool} === 'ENCODE' ? (${payloadTools>/encodeOperation} === 'BASE64_ENCODE' ? 'Base64 Encode' : ${payloadTools>/encodeOperation} === 'BASE64_DECODE' ? 'Base64 Decode' : ${payloadTools>/encodeOperation} === 'URL_ENCODE' ? 'URL Encode' : 'URL Decode') : 'Generate Test Data' }"
+              text="{= ${payloadTools>/tool} === 'YAML_VALIDATE' ? 'Validate YAML' : ${payloadTools>/tool} === 'XML_VALIDATE' ? 'Validate XML' : ${payloadTools>/tool} === 'JSON_VALIDATE' ? 'Validate JSON' : ${payloadTools>/tool} === 'CONVERT' || ${payloadTools>/tool} === 'EPOCH' ? 'Convert' : ${payloadTools>/tool} === 'JSON_FORMAT' ? 'Format JSON' : ${payloadTools>/tool} === 'XML_FORMAT' ? 'Format XML' : ${payloadTools>/tool} === 'DIFF' ? 'Compare Texts' : ${payloadTools>/tool} === 'ENCODE' ? (${payloadTools>/encodeOperation} === 'BASE64_ENCODE' ? 'Base64 Encode' : ${payloadTools>/encodeOperation} === 'BASE64_DECODE' ? 'Base64 Decode' : ${payloadTools>/encodeOperation} === 'URL_ENCODE' ? 'URL Encode' : 'URL Decode') : 'Generate Test Data' }"
               type="Emphasized"
               icon="sap-icon://process"
               press=".onPayloadRun" />

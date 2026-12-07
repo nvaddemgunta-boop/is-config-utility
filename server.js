@@ -34,6 +34,44 @@ cds.on("bootstrap", (app) => {
     }
   });
 
+  app.post("/api/tenant-search/stream", async (req, res) => {
+    res.set({
+      "Cache-Control": "no-store, no-transform",
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "X-Accel-Buffering": "no"
+    });
+    res.flushHeaders();
+    const abort = new AbortController();
+    res.on("close", () => abort.abort());
+    const send = (event) => {
+      if (!res.destroyed) {
+        res.write(JSON.stringify(event) + "\n");
+      }
+    };
+    const heartbeat = setInterval(() => {
+      if (!res.destroyed) {
+        res.write("\n");
+      }
+    }, 15000);
+    try {
+      const result = await searchTenantConfiguration(req.body, {
+        signal: abort.signal,
+        onProgress: (progress) => send({ type: "progress", progress })
+      });
+      send({ type: "result", result });
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        console.error("[server] Tenant search stream failed", { code: error.code, statusCode: error.statusCode || 500 });
+        send({ type: "error", message: error.statusCode === 400 ? error.message : "Tenant search failed. Please try again." });
+      }
+    } finally {
+      clearInterval(heartbeat);
+      if (!res.destroyed) {
+        res.end();
+      }
+    }
+  });
+
   app.post("/api/configuration-export", async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
