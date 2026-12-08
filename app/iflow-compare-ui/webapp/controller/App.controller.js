@@ -173,6 +173,8 @@ sap.ui.define([
           notDeployed: 0,
           errors: 0
         },
+        selectedFilter: "ALL",
+        allPackageResults: [],
         packageResults: []
       }), "deploymentRuntime");
 
@@ -351,32 +353,68 @@ sap.ui.define([
       MessageToast.show(`${featureNames[featureKey]} is active.`);
     },
 
-    _requestFeatureJson: async function (url, body) {
-      const response = await fetch(url, body === undefined ? undefined : {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
+    _postFeatureRequest: async function (url, body, signal) {
+      const tokenResponse = await fetch("/api/environments", {
+        method: "GET",
+        headers: { "X-CSRF-Token": "Fetch" },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal
       });
+      await this._readFeatureJson(tokenResponse);
+      const token = tokenResponse.headers.get("x-csrf-token");
+      const headers = { "Content-Type": "application/json" };
+      // Direct cds watch has no App Router and does not issue CSRF tokens.
+      if (token) {
+        if (["required", "fetch"].includes(token.toLowerCase())) {
+          throw new Error("Unable to obtain a CSRF token. Refresh the page and sign in again.");
+        }
+        headers["X-CSRF-Token"] = token;
+      }
+      if (signal && signal.aborted) {
+        signal.throwIfAborted();
+      }
+      return fetch(url, {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        body: JSON.stringify(body),
+        signal
+      });
+    },
+
+    _ensureFeatureResponse: async function (response) {
       if (!response.ok) {
         if ((response.headers.get("content-type") || "").includes("application/json")) {
           const data = await response.json();
           throw new Error(data.error && data.error.message || `Request failed (${response.status}).`);
         }
-        throw new Error(`Request failed (${response.status}). Payloads must fit the server's 100 KB request limit.`);
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`Request failed (${response.status}): access denied. Refresh the page and sign in again; if it persists, check application permissions and CSRF configuration.`);
+        }
+        if (response.status === 413) {
+          throw new Error("Request failed (413). Payloads must fit the server's 100 KB request limit.");
+        }
+        throw new Error(`Request failed (${response.status}).`);
+      }
+    },
+
+    _readFeatureJson: async function (response) {
+      await this._ensureFeatureResponse(response);
+      if (!(response.headers.get("content-type") || "").includes("application/json")) {
+        throw new Error("Expected a JSON response from the application. Refresh the page and sign in again.");
       }
       return response.json();
     },
 
+    _requestFeatureJson: async function (url, body) {
+      const response = body === undefined ? await fetch(url) : await this._postFeatureRequest(url, body);
+      return this._readFeatureJson(response);
+    },
+
     _requestTenantSearch: async function (body, signal, onProgress) {
-      const response = await fetch("/api/tenant-search/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal
-      });
-      if (!response.ok) {
-        throw new Error(`Tenant search request failed (${response.status}).`);
-      }
+      const response = await this._postFeatureRequest("/api/tenant-search/stream", body, signal);
+      await this._ensureFeatureResponse(response);
       if (!(response.headers.get("content-type") || "").includes("application/x-ndjson") || !response.body) {
         throw new Error("Tenant search returned an invalid progress stream.");
       }
@@ -1242,6 +1280,38 @@ sap.ui.define([
       return `<div class="payloadDiffView">${body}</div>`;
     },
 
+    formatComparisonSourceValue: function (source, target, changeType) {
+      return this._formatComparisonValue(source, target, changeType, false);
+    },
+
+    formatComparisonTargetValue: function (source, target, changeType) {
+      return this._formatComparisonValue(source, target, changeType, true);
+    },
+
+    _formatComparisonValue: function (source, target, changeType, isTarget, highlightCharacters = true) {
+      const left = String(source ?? "");
+      const right = String(target ?? "");
+      const missing = isTarget ? changeType === "REMOVED_FROM_TARGET" : changeType === "ADDED_IN_TARGET";
+      if (missing) {
+        return '<div class="comparisonDiffValue payloadDiffEmpty"><span class="comparisonDiffPlaceholder">Not present</span></div>';
+      }
+
+      const changed = changeType === "CHANGED" && left !== right;
+      const highlighted = changed || changeType === "ADDED_IN_TARGET" || changeType === "REMOVED_FROM_TARGET";
+      const value = isTarget ? right : left;
+      const segments = changed && highlightCharacters
+        ? PayloadToolsService.diffCharacterSegments(left, right)[isTarget ? "right" : "left"]
+        : [{ text: value, changed: highlighted && highlightCharacters }];
+      const wordClass = isTarget ? "payloadDiffWordAdded" : "payloadDiffWordRemoved";
+      const content = segments.map((segment) => {
+        const escaped = this._escapePayloadHtml(segment.text);
+        return segment.changed ? `<span class="${wordClass}">${escaped}</span>` : escaped;
+      }).join("");
+      const empty = `<span class="comparisonDiffPlaceholder${highlighted ? " " + wordClass : ""}">(empty)</span>`;
+      const background = highlighted ? (isTarget ? " payloadDiffAdded" : " payloadDiffRemoved") : "";
+      return `<div class="comparisonDiffValue${background}">${value === "" ? empty : content}</div>`;
+    },
+
     _setPayloadStatus: function (text, state) {
       const model = this.getView().getModel("payloadTools");
       model.setProperty("/statusText", text);
@@ -1678,6 +1748,8 @@ sap.ui.define([
       const model = this.getView().getModel("deploymentRuntime");
       this._deploymentCompareRequest += 1;
       model.setProperty("/busy", false);
+      model.setProperty("/selectedFilter", "ALL");
+      model.setProperty("/allPackageResults", []);
       model.setProperty("/packageResults", []);
       model.setProperty("/summary", {
         packagesCompared: 0,
@@ -1757,23 +1829,17 @@ sap.ui.define([
       const requestId = ++this._deploymentCompareRequest;
       model.setProperty("/busy", true);
       try {
-        const response = await fetch("/api/deployment-runtime/compare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(Object.assign(request, {
-            sourceEnvironment: data.sourceEnvironment,
-            targetEnvironment: data.targetEnvironment
-          }))
-        });
-        const result = await response.json();
-        if (!response.ok) {
-          throw new Error(result?.error?.message || "Runtime comparison failed.");
-        }
+        const result = await this._requestFeatureJson("/api/deployment-runtime/compare", Object.assign(request, {
+          sourceEnvironment: data.sourceEnvironment,
+          targetEnvironment: data.targetEnvironment
+        }));
         if (requestId !== this._deploymentCompareRequest) {
           return;
         }
         model.setProperty("/summary", result.summary || {});
-        model.setProperty("/packageResults", result.packageResults || []);
+        model.setProperty("/selectedFilter", "ALL");
+        model.setProperty("/allPackageResults", result.packageResults || []);
+        this._applyDeploymentResultFilter();
         MessageToast.show("Deployment runtime comparison completed.");
       } catch (error) {
         if (requestId === this._deploymentCompareRequest) {
@@ -1784,6 +1850,47 @@ sap.ui.define([
           model.setProperty("/busy", false);
         }
       }
+    },
+
+    onDeploymentResultFilterPress: function (event) {
+      const model = this.getView().getModel("deploymentRuntime");
+      model.setProperty("/selectedFilter", event.getSource().data("filter"));
+      this._applyDeploymentResultFilter();
+    },
+
+    _applyDeploymentResultFilter: function () {
+      const model = this.getView().getModel("deploymentRuntime");
+      const selectedFilter = model.getProperty("/selectedFilter");
+      const allPackages = model.getProperty("/allPackageResults");
+      const packages = selectedFilter === "ALL" ? allPackages : allPackages
+        .map(function (pkg) {
+          return Object.assign({}, pkg, {
+            artifacts: (pkg.artifacts || []).filter(function (artifact) {
+              if (selectedFilter === "STARTED") {
+                return artifact.sourceStatus === "STARTED" && artifact.targetStatus === "STARTED";
+              }
+              return artifact.status === selectedFilter;
+            })
+          });
+        })
+        .filter(function (pkg) { return pkg.artifacts.length > 0; });
+      model.setProperty("/packageResults", packages);
+    },
+
+    formatRuntimeSourceValue: function (source, target) {
+      return this._formatComparisonValue(source || "-", target || "-", "CHANGED", false);
+    },
+
+    formatRuntimeTargetValue: function (source, target) {
+      return this._formatComparisonValue(source || "-", target || "-", "CHANGED", true);
+    },
+
+    formatRuntimeSourceStatus: function (source, target) {
+      return this._formatComparisonValue(source || "-", target || "-", "CHANGED", false, false);
+    },
+
+    formatRuntimeTargetStatus: function (source, target) {
+      return this._formatComparisonValue(source || "-", target || "-", "CHANGED", true, false);
     },
 
     formatRuntimeComparisonText: function (status) {
@@ -3505,19 +3612,7 @@ sap.ui.define([
           selectedArtifacts: selectedArtifacts
         };
 
-        const response = await fetch("/api/compare", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify(payload)
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data?.error?.message || "Compare failed");
-        }
+        const data = await this._requestFeatureJson("/api/compare", payload);
 
         this.getView().getModel("result").setData(data);
         this._prepareParameterComparisonResults(data);
@@ -3554,26 +3649,11 @@ sap.ui.define([
           return;
         }
 
-        const response = await fetch("/api/value-mappings/compare", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            sourceEnvironment: this._vmSourceEnvironment,
-            targetEnvironment: this._vmTargetEnvironment,
-            selectedArtifacts
-          })
+        const data = await this._requestFeatureJson("/api/value-mappings/compare", {
+          sourceEnvironment: this._vmSourceEnvironment,
+          targetEnvironment: this._vmTargetEnvironment,
+          selectedArtifacts
         });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data?.error?.message ||
-            "Unable to compare selected Value Mapping artifacts."
-          );
-        }
 
         this._prepareVmComparisonResults(data);
 

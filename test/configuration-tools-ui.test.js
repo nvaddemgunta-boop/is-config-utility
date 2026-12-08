@@ -74,6 +74,342 @@ function selectPackage(controller, packageId) {
   });
 }
 
+test("comparison cells highlight individual characters while leaving common text neutral", () => {
+  const { controller } = harness();
+  const source = controller.formatComparisonSourceValue("timeout 30 seconds", "timeout 60 seconds", "CHANGED");
+  const target = controller.formatComparisonTargetValue("timeout 30 seconds", "timeout 60 seconds", "CHANGED");
+  assert.match(source, /comparisonDiffValue payloadDiffRemoved/);
+  assert.match(source, /timeout <span class="payloadDiffWordRemoved">3<\/span>0 seconds/);
+  assert.match(target, /comparisonDiffValue payloadDiffAdded/);
+  assert.match(target, /timeout <span class="payloadDiffWordAdded">6<\/span>0 seconds/);
+  assert.doesNotMatch(controller.formatComparisonSourceValue("same", "same", "SAME"), /payloadDiff(Removed|Added|Word)/);
+  for (const [left, right, suffix] of [["dx1:443", "qx1:443", "x1:443"], ["DK1", "QK1", "K1"]]) {
+    assert.match(controller.formatComparisonSourceValue(left, right, "CHANGED"),
+      new RegExp('payloadDiffWordRemoved">' + left[0] + '</span>' + suffix));
+    assert.match(controller.formatComparisonTargetValue(left, right, "CHANGED"),
+      new RegExp('payloadDiffWordAdded">' + right[0] + '</span>' + suffix));
+  }
+});
+
+test("runtime result buttons filter artifacts across packages without changing results or summary counts", async () => {
+  const { controller, models } = harness();
+  const model = models.deploymentRuntime;
+  const statuses = ["SAME", "DIFFERENT", "MISSING_IN_SOURCE", "MISSING_IN_TARGET", "NOT_DEPLOYED", "ERROR"];
+  const rows = statuses.map((status, index) => ({ artifactId: "A" + index, status }));
+  const packageResults = [
+    { packageId: "P1", packageName: "First", artifacts: rows.slice(0, 3) },
+    { packageId: "P2", packageName: "Second", artifacts: rows.slice(3).concat([{ artifactId: "A6", status: "SAME" }]) },
+    { packageId: "EMPTY", artifacts: [] }
+  ];
+  const summary = { totalArtifacts: 7, same: 2, different: 1, missingInSource: 1, missingInTarget: 1, notDeployed: 1, errors: 1 };
+  const snapshot = JSON.stringify(packageResults);
+  Object.assign(model.data, { sourceEnvironment: "DEV", targetEnvironment: "QAS" });
+  controller._deploymentSourcePackages = [{ packageId: "P1", selected: true }];
+  let requests = 0;
+  controller._requestFeatureJson = async () => {
+    requests++;
+    return { packageResults, summary };
+  };
+  await controller.onDeploymentRuntimeCompare();
+  assert.equal(model.data.packageResults, packageResults);
+  for (const status of statuses) {
+    controller.onDeploymentResultFilterPress({ getSource() { return { data() { return status; } }; } });
+    const filteredRows = model.data.packageResults.flatMap((pkg) => pkg.artifacts);
+    assert.equal(model.data.selectedFilter, status);
+    assert.equal(filteredRows.length, status === "SAME" ? 2 : 1);
+    assert.ok(filteredRows.every((row) => row.status === status));
+    assert.ok(model.data.packageResults.every((pkg) => pkg.artifacts.length > 0));
+    assert.equal(model.data.summary, summary);
+    assert.equal(JSON.stringify(packageResults), snapshot);
+  }
+  assert.equal(requests, 1);
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "ALL"; } }; } });
+  assert.equal(model.data.packageResults, packageResults);
+  assert.equal(model.data.packageResults[0].packageName, "First");
+  assert.equal(model.data.packageResults.length, 3);
+});
+
+test("Started runtime filter requires both sides to be STARTED regardless of version comparison", () => {
+  const { controller, models } = harness();
+  const model = models.deploymentRuntime;
+  const artifacts = [
+    { artifactId: "same", status: "SAME", sourceStatus: "STARTED", targetStatus: "STARTED" },
+    { artifactId: "different", status: "DIFFERENT", sourceStatus: "STARTED", targetStatus: "STARTED" },
+    { artifactId: "source-only", status: "DIFFERENT", sourceStatus: "STARTED", targetStatus: "STOPPED" },
+    { artifactId: "target-only", status: "MISSING_IN_SOURCE", sourceStatus: "NOT_DEPLOYED", targetStatus: "STARTED" },
+    { artifactId: "neither", status: "NOT_DEPLOYED", sourceStatus: "NOT_DEPLOYED", targetStatus: "NOT_DEPLOYED" },
+    { artifactId: "missing-status", status: "ERROR", sourceStatus: "STARTED" }
+  ];
+  model.data.allPackageResults = [
+    { packageId: "P1", artifacts: artifacts.slice(0, 3) },
+    { packageId: "P2", artifacts: artifacts.slice(3) }
+  ];
+  const original = JSON.stringify(model.data.allPackageResults);
+  const summary = model.data.summary;
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "STARTED"; } }; } });
+  assert.equal(model.data.selectedFilter, "STARTED");
+  assert.equal(model.data.packageResults.length, 1);
+  assert.deepEqual(model.data.packageResults[0].artifacts.map((row) => row.artifactId), ["same", "different"]);
+  assert.equal(model.data.summary, summary);
+  assert.equal(JSON.stringify(model.data.allPackageResults), original);
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "ALL"; } }; } });
+  assert.equal(model.data.packageResults, model.data.allPackageResults);
+  model.data.allPackageResults = [{ packageId: "P2", artifacts: artifacts.slice(3) }];
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "STARTED"; } }; } });
+  assert.equal(model.data.packageResults.length, 0);
+});
+
+test("runtime filters support no matches and reset when results are cleared or compared again", async () => {
+  const { controller, models } = harness();
+  const model = models.deploymentRuntime;
+  Object.assign(model.data, { sourceEnvironment: "DEV", targetEnvironment: "QAS" });
+  controller._deploymentSourcePackages = [{ packageId: "P", selected: true }];
+  controller._requestFeatureJson = async () => ({
+    summary: { same: 1 },
+    packageResults: [{ packageId: "P", artifacts: [{ artifactId: "A", status: "SAME" }] }]
+  });
+  await controller.onDeploymentRuntimeCompare();
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "ERROR"; } }; } });
+  assert.equal(model.data.packageResults.length, 0);
+  assert.equal(model.data.summary.same, 1);
+  await controller.onDeploymentRuntimeCompare();
+  assert.equal(model.data.selectedFilter, "ALL");
+  assert.equal(model.data.packageResults.length, 1);
+  controller.onDeploymentResultFilterPress({ getSource() { return { data() { return "SAME"; } }; } });
+  controller._clearDeploymentResults();
+  assert.equal(model.data.selectedFilter, "ALL");
+  assert.equal(model.data.allPackageResults.length, 0);
+  assert.equal(model.data.packageResults.length, 0);
+  assert.equal(model.data.summary.totalArtifacts, 0);
+});
+
+test("runtime version cells retain character highlights and missing-version placeholders", () => {
+  const { controller } = harness();
+  assert.match(controller.formatRuntimeSourceValue("1.0.0", "1.0.1"), /1\.0\.<span class="payloadDiffWordRemoved">0<\/span>/);
+  assert.match(controller.formatRuntimeTargetValue("1.0.0", "1.0.1"), /1\.0\.<span class="payloadDiffWordAdded">1<\/span>/);
+  for (const value of ["1.0.0", ""]) {
+    assert.doesNotMatch(controller.formatRuntimeSourceValue(value, value), /payloadDiff(Removed|Added|Word)/);
+    assert.doesNotMatch(controller.formatRuntimeTargetValue(value, value), /payloadDiff(Removed|Added|Word)/);
+  }
+  for (const [left, right] of [["", "1.0"], ["1.0", ""]]) {
+    for (const [html, expected] of [
+      [controller.formatRuntimeSourceValue(left, right), left || "-"],
+      [controller.formatRuntimeTargetValue(left, right), right || "-"]
+    ]) {
+      let text = "";
+      const parser = new SaxesParser();
+      parser.on("text", (value) => { text += value; });
+      parser.write(html).close();
+      assert.equal(text, expected);
+      assert.match(html, /payloadDiffWord(Removed|Added)/);
+    }
+  }
+});
+
+test("runtime status differences keep whole-value backgrounds without character highlights", () => {
+  const { controller } = harness();
+  for (const [source, target] of [
+    ["NOT_DEPLOYED", "STARTED"], ["STARTED", "MISSING"], ["ERROR", "MISSING"],
+    ['<error> & "source"', "STARTED"]
+  ]) {
+    for (const [html, expected, background] of [
+      [controller.formatRuntimeSourceStatus(source, target), source, "payloadDiffRemoved"],
+      [controller.formatRuntimeTargetStatus(source, target), target, "payloadDiffAdded"]
+    ]) {
+      assert.match(html, new RegExp('class="comparisonDiffValue ' + background + '"'));
+      assert.doesNotMatch(html, /payloadDiffWord|<span|<error>/);
+      let text = "";
+      const parser = new SaxesParser();
+      parser.on("text", (value) => { text += value; });
+      parser.write(html).close();
+      assert.equal(text, expected);
+    }
+  }
+  for (const status of ["STARTED", "NOT_DEPLOYED", "ERROR", "MISSING"]) {
+    assert.doesNotMatch(controller.formatRuntimeSourceStatus(status, status), /payloadDiff/);
+    assert.doesNotMatch(controller.formatRuntimeTargetStatus(status, status), /payloadDiff/);
+  }
+});
+
+test("runtime view binds status backgrounds separately from character-highlighted versions", () => {
+  const source = fs.readFileSync(path.join(webapp, "view", "App.view.xml"), "utf8");
+  const statuses = [];
+  const versions = [];
+  const parser = new SaxesParser();
+  parser.on("opentag", (tag) => {
+    if (tag.name === "core:HTML") {
+      const content = tag.attributes.content || "";
+      if (content.includes("deploymentRuntime>sourceStatus")) {
+        assert.match(content, /deploymentRuntime>targetStatus/);
+        assert.match(content, /\.formatRuntime(Source|Target)Status/);
+        statuses.push(content.includes(".formatRuntimeSourceStatus") ? "source" : "target");
+      }
+      if (content.includes("deploymentRuntime>sourceVersion")) {
+        assert.match(content, /deploymentRuntime>targetVersion/);
+        assert.match(content, /\.formatRuntime(Source|Target)Value/);
+        versions.push(content.includes(".formatRuntimeSourceValue") ? "source" : "target");
+      }
+    }
+  });
+  parser.write(source).close();
+  assert.deepEqual(statuses, ["source", "target"]);
+  assert.deepEqual(versions, ["source", "target"]);
+});
+
+test("comparison highlights distinguish added, removed, and empty values", () => {
+  const { controller } = harness();
+  const addedSource = controller.formatComparisonSourceValue("", "", "ADDED_IN_TARGET");
+  const addedTarget = controller.formatComparisonTargetValue("", "", "ADDED_IN_TARGET");
+  assert.match(addedSource, /payloadDiffEmpty.*Not present/);
+  assert.match(addedTarget, /payloadDiffAdded.*payloadDiffWordAdded.*\(empty\)/);
+  assert.match(controller.formatComparisonSourceValue("old", "", "REMOVED_FROM_TARGET"), /payloadDiffWordRemoved">old/);
+  assert.match(controller.formatComparisonTargetValue("old", "", "REMOVED_FROM_TARGET"), /payloadDiffEmpty.*Not present/);
+  assert.match(controller.formatComparisonSourceValue("", "new", "CHANGED"), /payloadDiffRemoved.*\(empty\)/);
+  assert.match(controller.formatComparisonTargetValue("old", "", "CHANGED"), /payloadDiffAdded.*\(empty\)/);
+});
+
+test("comparison HTML escapes values and preserves multiline content and whitespace", () => {
+  const { controller } = harness();
+  const source = '<script>alert("source")</script>\n  A & B\t';
+  const target = '<img src=x onerror="bad">\n  A & C\t';
+  for (const [html, original] of [
+    [controller.formatComparisonSourceValue(source, target, "CHANGED"), source],
+    [controller.formatComparisonTargetValue(source, target, "CHANGED"), target],
+    [controller.formatComparisonSourceValue(source, source, "SAME"), source]
+  ]) {
+    let text = "";
+    const parser = new SaxesParser();
+    parser.on("text", (value) => { text += value; });
+    parser.write(html).close();
+    assert.equal(text, original);
+    assert.doesNotMatch(html, /<(script|img)\b/);
+    assert.match(html, /&lt;/);
+    assert.match(html, /&amp;/);
+  }
+});
+
+test("POST requests fetch a fresh session CSRF token and forward it on every JSON and stream request", async () => {
+  const calls = [];
+  let tokenNumber = 0;
+  const { controller } = harness({
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      assert.equal(options.credentials, "same-origin");
+      if (options.method === "GET") {
+        assert.equal(url, "/api/environments");
+        assert.equal(options.headers["X-CSRF-Token"], "Fetch");
+        assert.equal(options.cache, "no-store");
+        return new Response('[]', { headers: { "content-type": "application/json", "x-csrf-token": "token-" + ++tokenNumber } });
+      }
+      assert.equal(options.headers["X-CSRF-Token"], "token-" + tokenNumber);
+      assert.equal(JSON.parse(options.body).example, "value");
+      if (url.endsWith("/stream")) {
+        return new Response('{"type":"result","result":{"complete":true}}\n', {
+          headers: { "content-type": "application/x-ndjson" }
+        });
+      }
+      return new Response('{"complete":true}', { headers: { "content-type": "application/json" } });
+    }
+  });
+  for (const url of ["/api/compare", "/api/value-mappings/compare", "/api/deployment-runtime/compare",
+    "/api/configuration-export", "/api/payload-tools/validate", "/api/payload-tools/format-yaml"]) {
+    assert.equal((await controller._requestFeatureJson(url, { example: "value" })).complete, true);
+  }
+  const signal = new AbortController().signal;
+  assert.equal((await controller._requestTenantSearch({ example: "value" }, signal, () => {})).complete, true);
+  assert.equal(calls.length, 14);
+  assert.equal(calls.at(-1).options.signal, signal);
+  assert.equal(calls.at(-2).options.signal, signal);
+});
+
+test("direct local POSTs work when the successful token GET issues no token", async () => {
+  const { controller } = harness({
+    fetch: async (_url, options) => {
+      if (options.method === "POST") {
+        assert.equal(options.headers["X-CSRF-Token"], undefined);
+      }
+      return new Response('{"valid":true}', { headers: { "content-type": "application/json" } });
+    }
+  });
+  assert.equal((await controller._requestFeatureJson("/api/payload-tools/validate", {})).valid, true);
+});
+
+test("iFlow, Value Mapping, and runtime compare handlers all use CSRF-protected requests", async () => {
+  const posts = [];
+  const { controller, models, messages } = harness({
+    fetch: async (url, options) => {
+      if (options.method === "GET") {
+        return new Response("[]", { headers: { "content-type": "application/json", "x-csrf-token": "session-token" } });
+      }
+      assert.equal(options.headers["X-CSRF-Token"], "session-token");
+      posts.push({ url, body: JSON.parse(options.body) });
+      return new Response('{"summary":{},"packageResults":[],"results":[]}', { headers: { "content-type": "application/json" } });
+    }
+  });
+  controller._sourceEnvironment = controller._vmSourceEnvironment = "DEV";
+  controller._targetEnvironment = controller._vmTargetEnvironment = "QAS";
+  controller._getSelectedSourceArtifacts = controller._getSelectedVmArtifacts = () => [{ packageId: "P", artifactId: "A" }];
+  models.result.setData = () => {};
+  controller._prepareParameterComparisonResults = controller._prepareVmComparisonResults = () => {};
+  await controller.onComparePress();
+  await controller.onVmComparePress();
+  Object.assign(models.deploymentRuntime.data, { sourceEnvironment: "DEV", targetEnvironment: "QAS", mode: "PACKAGE" });
+  controller._deploymentSourcePackages = [{ packageId: "P", selected: true }];
+  await controller.onDeploymentRuntimeCompare();
+  assert.deepEqual(posts.map((post) => post.url), ["/api/compare", "/api/value-mappings/compare", "/api/deployment-runtime/compare"]);
+  assert.ok(posts.every((post) => post.body.sourceEnvironment === "DEV" && post.body.targetEnvironment === "QAS"));
+  assert.ok(messages.includes("Comparison completed"));
+  assert.ok(messages.includes("Value Mapping comparison completed."));
+  assert.ok(messages.includes("Deployment runtime comparison completed."));
+});
+
+test("plain-text Forbidden and login HTML produce actionable errors rather than JSON parse failures", async () => {
+  let phase = "token-denied";
+  let posts = 0;
+  const { controller } = harness({
+    fetch: async (_url, options) => {
+      if (phase === "token-denied") {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (phase === "login") {
+        return new Response("<html>Sign in</html>", { headers: { "content-type": "text/html" } });
+      }
+      if (options.method === "GET") {
+        return new Response("[]", { headers: { "content-type": "application/json", "x-csrf-token": "valid-token" } });
+      }
+      posts++;
+      return phase === "post-denied" ? new Response("Forbidden", { status: 403 }) :
+        new Response('{"error":{"message":"Destination unavailable"}}', { status: 502, headers: { "content-type": "application/json" } });
+    }
+  });
+  await assert.rejects(controller._requestFeatureJson("/api/compare", {}), /403.*access denied/);
+  assert.equal(posts, 0);
+  phase = "login";
+  await assert.rejects(controller._requestFeatureJson("/api/compare", {}), /sign in again/);
+  assert.equal(posts, 0);
+  phase = "post-denied";
+  await assert.rejects(controller._requestFeatureJson("/api/compare", {}), /403.*CSRF/);
+  assert.equal(posts, 1);
+  phase = "backend-error";
+  await assert.rejects(controller._requestFeatureJson("/api/compare", {}), /Destination unavailable/);
+  assert.equal(posts, 2);
+});
+
+test("cancelling during CSRF retrieval prevents the tenant search POST", async () => {
+  const abort = new AbortController();
+  let calls = 0;
+  const { controller } = harness({
+    fetch: async (_url, options) => {
+      calls++;
+      assert.equal(options.signal, abort.signal);
+      abort.abort();
+      return new Response("[]", { headers: { "content-type": "application/json" } });
+    }
+  });
+  await assert.rejects(controller._requestTenantSearch({}, abort.signal, () => {}), { name: "AbortError" });
+  assert.equal(calls, 1);
+});
+
 test("package change clears selections and ignores stale artifact responses", async () => {
   const { controller, models } = harness();
   const model = models.configExport;
@@ -558,6 +894,9 @@ test("tenant search stream handles split UTF-8 events, keepalives, and truncated
   let index = 0;
   const { controller } = harness({
     fetch: async (_url, options) => {
+      if (options.method === "GET") {
+        return new Response("[]", { headers: { "content-type": "application/json" } });
+      }
       assert.equal(options.method, "POST");
       return {
         ok: true, headers: { get() { return "application/x-ndjson"; } },

@@ -1583,13 +1583,14 @@ sap.ui.define([], function () {
    * highlight exactly what changed inside the line (diffchecker-style).
    */
   function diffWordSegments(leftLine, rightLine) {
-    var a = tokenizeForWordDiff(leftLine);
-    var b = tokenizeForWordDiff(rightLine);
+    return diffSegments(tokenizeForWordDiff(leftLine), tokenizeForWordDiff(rightLine));
+  }
 
+  function diffSegments(a, b) {
     if (!a.length || !b.length || a.length * b.length > 10000) {
       return {
-        left: [{ text: leftLine, changed: true }],
-        right: [{ text: rightLine, changed: true }]
+        left: [{ text: a.join(""), changed: true }],
+        right: [{ text: b.join(""), changed: true }]
       };
     }
 
@@ -1635,6 +1636,33 @@ sap.ui.define([], function () {
     }
 
     return { left: mergeSegments(left), right: mergeSegments(right) };
+  }
+
+  function diffCharacterSegments(leftText, rightText) {
+    var a = Array.from(leftText);
+    var b = Array.from(rightText);
+    var prefix = 0;
+    while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+      prefix += 1;
+    }
+    var suffix = 0;
+    while (suffix < a.length - prefix && suffix < b.length - prefix &&
+      a[a.length - suffix - 1] === b[b.length - suffix - 1]) {
+      suffix += 1;
+    }
+    // Keep long, mostly identical values out of the bounded LCS matrix.
+    var middle = diffSegments(
+      a.slice(prefix, a.length - suffix),
+      b.slice(prefix, b.length - suffix)
+    );
+    function combine(segments) {
+      return mergeSegments(
+        [{ text: a.slice(0, prefix).join(""), changed: false }]
+          .concat(segments, [{ text: a.slice(a.length - suffix).join(""), changed: false }])
+          .filter(function (segment) { return segment.text !== ""; })
+      );
+    }
+    return { left: combine(middle.left), right: combine(middle.right) };
   }
 
   /*
@@ -1712,6 +1740,8 @@ sap.ui.define([], function () {
     minifyXml: minifyXml,
     generateTestData: generateTestData,
     diffLines: diffLines,
+    diffWordSegments: diffWordSegments,
+    diffCharacterSegments: diffCharacterSegments,
     base64Encode: base64Encode,
     base64Decode: base64Decode,
     urlEncode: urlEncode,

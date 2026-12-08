@@ -423,3 +423,18 @@
   background: #a8dcbd;
   border-radius: 2px;
 }
+
+.comparisonDiffValue {
+  min-width: 0;
+  padding: 0.3rem 0.4rem;
+  border-radius: 0.2rem;
+  font-family: "Consolas", "Menlo", "Courier New", monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comparisonDiffPlaceholder {
+  font-style: italic;
+}

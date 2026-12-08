@@ -5,7 +5,7 @@
   xmlns:core="sap.ui.core"
   displayBlock="true">
 
-  <App>
+  <App autoFocus="false">
     <Page title="SAP BTP IS - Configuration Tool">
       <content>
 
@@ -472,6 +472,10 @@
                 </HBox>
               </HBox>
 
+              <Text
+                text="Red: source differences. Green: target differences. Darker highlights mark changed characters."
+                class="sapUiTinyMarginBottom" />
+
               <!-- Search -->
               <SearchField
                 width="100%"
@@ -547,13 +551,23 @@
                               text="{parameterView>parameterKey}"
                               wrapping="true" />
 
-                            <Text
-                              text="{parameterView>sourceValue}"
-                              wrapping="true" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'parameterView>sourceValue' },
+                                { path: 'parameterView>targetValue' },
+                                { path: 'parameterView>changeType' }
+                              ],
+                              formatter: '.formatComparisonSourceValue'
+                            }" />
 
-                            <Text
-                              text="{parameterView>targetValue}"
-                              wrapping="true" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'parameterView>sourceValue' },
+                                { path: 'parameterView>targetValue' },
+                                { path: 'parameterView>changeType' }
+                              ],
+                              formatter: '.formatComparisonTargetValue'
+                            }" />
 
                             <ObjectStatus
                               text="{
@@ -913,6 +927,10 @@
                 </HBox>
               </HBox>
 
+              <Text
+                text="Red: source differences. Green: target differences. Darker highlights mark changed characters."
+                class="sapUiTinyMarginBottom" />
+
               <SearchField
                 width="100%"
                 placeholder="Search mapping values, schemas, packages, or Value Mapping artifacts"
@@ -1043,13 +1061,23 @@
                                     text="{vmComparison>sourceValue}"
                                     wrapping="true" />
 
-                                  <Text
-                                    text="{vmComparison>sourceEnvironmentValue}"
-                                    wrapping="true" />
+                                  <core:HTML content="{
+                                    parts: [
+                                      { path: 'vmComparison>sourceEnvironmentValue' },
+                                      { path: 'vmComparison>targetEnvironmentValue' },
+                                      { path: 'vmComparison>changeType' }
+                                    ],
+                                    formatter: '.formatComparisonSourceValue'
+                                  }" />
 
-                                  <Text
-                                    text="{vmComparison>targetEnvironmentValue}"
-                                    wrapping="true" />
+                                  <core:HTML content="{
+                                    parts: [
+                                      { path: 'vmComparison>sourceEnvironmentValue' },
+                                      { path: 'vmComparison>targetEnvironmentValue' },
+                                      { path: 'vmComparison>changeType' }
+                                    ],
+                                    formatter: '.formatComparisonTargetValue'
+                                  }" />
 
                                   <ObjectStatus
                                     text="{
@@ -1330,6 +1358,9 @@
 
           <Panel headerText="Runtime Comparison Results">
             <VBox class="sapUiSmallMargin">
+              <Text
+                text="Red: source differences. Green: target differences. Versions highlight changed characters; statuses highlight the whole value."
+                class="sapUiTinyMarginBottom" />
               <HBox wrap="Wrap" class="runtimeSummaryRow sapUiSmallMarginBottom">
                 <ObjectStatus text="{= ${deploymentRuntime>/summary/same} + ' Same' }" state="Success" />
                 <ObjectStatus text="{= ${deploymentRuntime>/summary/different} + ' Different' }" state="Warning" />
@@ -1339,9 +1370,53 @@
                 <ObjectStatus text="{= ${deploymentRuntime>/summary/errors} + ' Errors' }" state="Error" />
               </HBox>
 
+              <HBox wrap="Wrap" class="runtimeSummaryRow sapUiSmallMarginBottom">
+                <Button text="All"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'ALL' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="ALL" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Started"
+                  tooltip="Both source and target are STARTED"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'STARTED' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="STARTED" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Same"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'SAME' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="SAME" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Different"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'DIFFERENT' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="DIFFERENT" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Missing in source"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'MISSING_IN_SOURCE' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="MISSING_IN_SOURCE" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Missing in target"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'MISSING_IN_TARGET' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="MISSING_IN_TARGET" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Not deployed"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'NOT_DEPLOYED' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="NOT_DEPLOYED" writeToDom="false" /></customData>
+                </Button>
+                <Button text="Errors"
+                  type="{= ${deploymentRuntime>/selectedFilter} === 'ERROR' ? 'Emphasized' : 'Default' }"
+                  press=".onDeploymentResultFilterPress">
+                  <customData><core:CustomData key="filter" value="ERROR" writeToDom="false" /></customData>
+                </Button>
+              </HBox>
+
               <List
                 width="100%"
-                noDataText="Select environments and compare packages or artifacts."
+                noDataText="{= ${deploymentRuntime>/selectedFilter} === 'ALL' ? 'Select environments and compare packages or artifacts.' : 'No runtime results match the selected filter.' }"
                 items="{deploymentRuntime>/packageResults}">
                 <CustomListItem>
                   <Panel
@@ -1368,10 +1443,34 @@
                           <cells>
                             <Text text="{deploymentRuntime>artifactName}" wrapping="true" />
                             <Text text="{deploymentRuntime>artifactType}" wrapping="true" />
-                            <Text text="{= ${deploymentRuntime>sourceVersion} || '-' }" />
-                            <Text text="{deploymentRuntime>sourceStatus}" />
-                            <Text text="{= ${deploymentRuntime>targetVersion} || '-' }" />
-                            <Text text="{deploymentRuntime>targetStatus}" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'deploymentRuntime>sourceVersion' },
+                                { path: 'deploymentRuntime>targetVersion' }
+                              ],
+                              formatter: '.formatRuntimeSourceValue'
+                            }" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'deploymentRuntime>sourceStatus' },
+                                { path: 'deploymentRuntime>targetStatus' }
+                              ],
+                              formatter: '.formatRuntimeSourceStatus'
+                            }" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'deploymentRuntime>sourceVersion' },
+                                { path: 'deploymentRuntime>targetVersion' }
+                              ],
+                              formatter: '.formatRuntimeTargetValue'
+                            }" />
+                            <core:HTML content="{
+                              parts: [
+                                { path: 'deploymentRuntime>sourceStatus' },
+                                { path: 'deploymentRuntime>targetStatus' }
+                              ],
+                              formatter: '.formatRuntimeTargetStatus'
+                            }" />
                             <ObjectStatus
                               text="{path: 'deploymentRuntime>status', formatter: '.formatRuntimeComparisonText'}"
                               state="{path: 'deploymentRuntime>status', formatter: '.formatRuntimeComparisonState'}" />
