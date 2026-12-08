@@ -1,0 +1,28 @@
+{
+  "welcomeFile": "/iflow-compare-ui/webapp/index.html",
+  "authenticationMethod": "route",
+  "routes": [
+    {
+      "source": "^/odata/(.*)$",
+      "target": "/odata/$1",
+      "destination": "srv-api",
+      "csrfProtection": true
+    },
+    {
+      "source": "^/api/(.*)$",
+      "target": "/api/$1",
+      "destination": "srv-api",
+      "csrfProtection": true
+    },
+    {
+      "source": "^/iflow-compare-ui/webapp/(.*)$",
+      "target": "$1",
+      "localDir": "iflow-compare-ui/webapp"
+    },
+    {
+      "source": "^/(.*)$",
+      "target": "$1",
+      "localDir": "iflow-compare-ui/webapp"
+    }
+  ]
+}

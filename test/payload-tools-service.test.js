@@ -348,6 +348,41 @@ test("diffLines detects pure additions at the end", function () {
   assert.equal(result.rows[1].text, "b");
 });
 
+test("character diffs isolate replacements, insertions, and deletions without changing either text", function () {
+  for (const [left, right, removed, added] of [
+    ["dx1:443", "qx1:443", "d", "q"],
+    ["DK1", "QK1", "D", "Q"],
+    ["abXcdYef", "abQcdRef", "XY", "QR"],
+    ["v1.0", "v1.10", "", "1"],
+    ["v1.10", "v1.0", "1", ""],
+    ["", "new", "", "new"],
+    ["old", "", "old", ""],
+    ["same", "same", "", ""],
+    ["", "", "", ""],
+    ["A\u{1F600}BC", "A\u{1F603}BC", "\u{1F600}", "\u{1F603}"]
+  ]) {
+    const result = service.diffCharacterSegments(left, right);
+    assert.equal(result.left.map((part) => part.text).join(""), left);
+    assert.equal(result.right.map((part) => part.text).join(""), right);
+    assert.equal(result.left.filter((part) => part.changed).map((part) => part.text).join(""), removed);
+    assert.equal(result.right.filter((part) => part.changed).map((part) => part.text).join(""), added);
+  }
+});
+
+test("character diffs retain long common context and bound work for large differing values", function () {
+  const prefix = "https://example.invalid/".repeat(100);
+  const suffix = "/endpoint:443".repeat(100);
+  for (const [leftMiddle, rightMiddle] of [["D", "Q"], ["D".repeat(1000), "Q".repeat(1000)]]) {
+    const left = prefix + leftMiddle + suffix;
+    const right = prefix + rightMiddle + suffix;
+    const result = service.diffCharacterSegments(left, right);
+    assert.equal(result.left.map((part) => part.text).join(""), left);
+    assert.equal(result.right.map((part) => part.text).join(""), right);
+    assert.equal(result.left.filter((part) => part.changed).map((part) => part.text).join(""), leftMiddle);
+    assert.equal(result.right.filter((part) => part.changed).map((part) => part.text).join(""), rightMiddle);
+  }
+});
+
 test("diffLines pairs changed lines side by side with word-level segments", function () {
   const result = JSON.parse(JSON.stringify(
     service.diffLines("retryCount=3\nlogLevel=INFO", "retryCount=5\nlogLevel=INFO")
