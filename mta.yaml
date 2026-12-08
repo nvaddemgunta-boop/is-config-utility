@@ -27,7 +27,7 @@ modules:
           srv-url: ${default-url}
     requires:
       - name: integrate-360-app-auth
-      - name: zfsmanadjui-destination-service
+      - name: is-destination-srv
 
   - name: integrate-360-app
     type: approuter.nodejs
@@ -73,7 +73,7 @@ resources:
             - https://*~{app-api/app-uri}/**
     requires:
       - name: app-api
-  - name: zfsmanadjui-destination-service
+  - name: is-destination-srv
     type: org.cloudfoundry.managed-service
     parameters:
       service: destination
